@@ -37,7 +37,7 @@ Rewritten 2026-11-25. The history before that is in `git log` (the 2026-11-23 an
 
 **What a call costs, measured 11-24 (#108 builder implement):** the first call was 14.8k input tokens and grew only to about 25k by call 27, so the fixed prompt dominated: about 7k system prompt plus tool definitions (`agents/builder/implement.md` alone is 12.1k chars) and about 7.5k task message, of which the open issue list was 39%, raw `factory.json` 11% and a duplicated plan 12% (all three now cut). Gemini's implicit cache served 80 to 90% of most calls' input. Next candidates if calls are still large: trim `implement.md` and the other system prompts, and per-phase `phase_context_files` for implement and review.
 
-**Honeycomb MCP for Claude Code:** server `honeycomb-eu` (`https://mcp.eu1.honeycomb.io/mcp`, OAuth, local config for this project) is connected; team `nimeshjm-personal`, environment `software-factory`, datasets `factory` and `software-factory`. The Honeycomb plugin's built-in server points at the US region and is disabled for this project. `usage.total_tokens` on `run.finished` is only populated from 2026-11-22; use panel `12-tokens` (spans) for token history.
+**Honeycomb MCP for Claude Code:** server `honeycomb-eu` (`https://mcp.eu1.honeycomb.io/mcp`, OAuth, local config for this project) is connected; team `nimeshjm-personal`, environment `software-factory`, datasets `factory` and `software-factory`. The Honeycomb plugin's built-in server points at the US region and is disabled for this project. Antigravity configures the same `honeycomb-eu` MCP endpoint via `.agents/plugins/honeycomb-eu/mcp_config.json`. `usage.total_tokens` on `run.finished` is only populated from 2026-11-22; use panel `12-tokens` (spans) for token history.
 
 ## What this is
 
@@ -205,11 +205,13 @@ Plan A (spikes and web research) shipped on 2026-10-29. Plan B (security finding
 - **Deviations from the original plan:** Dependabot findings are one per package, not one per advisory (eleven `undici` issues would have hit the cap); `needs-human` for transitive dependencies uses the API's `relationship` field; the signature for `resolved` entries carries the marker hash; the prompt file follows the single-phase `PROMPT.md` convention; the daily window is 06:00, not 06:30, because the tick check is hour-granular.
 - **Known gaps:** grouped Dependabot PRs (`dependabot/npm_and_yarn/vitest-<digest>`) are not matched to their alerts, so a package covered by a grouped PR still gets an issue; the bash gather and apply paths have no automated tests (validated with a stub `gh`); `secret_scanning_alert` webhooks are not subscribed.
 
-## Claude Code tooling for working on the factory
+## Developer tooling for working on the factory
 
 For developing this repo (not the factory's runtime agents, which stay Strands + Gemini), the `factory-orchestrate` skill (`.claude/skills/`) drives a change from the main Opus session. It delegates read-only research to the `factory-researcher` subagent (Fable) and scoped work packages to `factory-implementer` (Sonnet) (`.claude/agents/`). Review the implementer's diff yourself: its tests have missed real-API behaviour (the `messageStart` ordering), and one report came back empty. Deploys, workflow dispatches, secrets and target merges stay with the owner.
 
 The `factory-audit` skill (`.claude/skills/factory-audit/`) is the read-only daily check: `collect.sh --hours 24` gathers the window's runs, their `result.json` artifacts, `/status`, and the target's issue and PR movement into one report, and the skill verifies each item of `## Do next` against that evidence and lists the stalls the tick cannot see (an approved `lit` PR nobody merges, an in-progress issue with no run, a lost in-flight run). Added 2026-11-12.
+
+**Antigravity + Gemini:** `GEMINI.md` defines workspace rules, the Gemini 4 developer model lineup (main session on **Neon** / **Carbon** / **Argon**, read-only `research` and scoped `factory-implementer` subagents on **Hydrogen** (`flash`), with `pro` escalation for complex work), and verification commands; `.agents/skills/factory-orchestrate/` coordinates changes across those tiers; `.agents/skills/factory-audit/` provides the read-only daily audit workflow; `.agents/skills/honeycomb-investigate/` provides the read-only EU Honeycomb investigation runbook; `.agents/skills/verify-all/` runs the full local CI matrix and `.agents/` checks; `.agents/hooks.json` enforces owner-only and secret-safety guardrails at tool time; and `.agents/plugins/honeycomb-eu/` connects to the EU Honeycomb MCP server.
 
 ## How to work on it
 

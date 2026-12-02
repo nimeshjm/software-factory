@@ -1,0 +1,87 @@
+---
+name: verify-all
+description: Runs the full local verification matrix matching .github/workflows/ci.yml (Python harness tests, target profile and context checks, control-plane tests and dry-run deploy, shellcheck, actionlint, config sync, prompt lint) plus .agents/ customization validation.
+---
+
+# Verify all
+
+Run the complete local verification suite matching `.github/workflows/ci.yml` plus Antigravity `.agents/` customization checks. Execute from the repository root (`/Users/admin/repos/software-factory`).
+
+## 1. Python harness
+
+```sh
+uv run pytest -q
+```
+
+- When running offline or sandboxed without `uv sync`, run `.venv/bin/pytest -q` (some network/socket tests may require non-sandboxed execution; `tests/test_no_target_leaks.py` always runs offline).
+
+## 2. Control plane
+
+```sh
+cd control-plane && npm test && npx tsc --noEmit && npx wrangler deploy --dry-run
+```
+
+- Note: `.github/workflows/ci.yml` runs `npm test` and `npx tsc --noEmit`; adding `npx wrangler deploy --dry-run` verifies Worker bundling locally without deploying.
+
+## 3. Lint & config sync
+
+```sh
+actionlint && shellcheck -x scripts/*.sh .agents/skills/factory-audit/scripts/collect.sh .agents/hooks/*.sh && scripts/check-config-sync.sh
+```
+
+- Checks workflow syntax (`actionlint`), shell scripts in `scripts/`, `.agents/skills/factory-audit/scripts/collect.sh`, and `.agents/hooks/*.sh`, and config mirroring across `factory.config.json`, `control-plane/wrangler.jsonc`, `control-plane/src/config.ts`, and `.github/workflows/agent-run.yml`.
+
+## 4. Target profiles & context size
+
+Matches the `profiles` job in `.github/workflows/ci.yml`:
+
+```sh
+for d in templates/target examples/fantasy-football; do
+  yq -o=json '.' "$d/factory.yml" > /tmp/profile.json
+  uv run --frozen python -m factory.schemas validate-profile --file /tmp/profile.json
+  uv run --frozen python -m factory.schemas check-context --profile /tmp/profile.json --root "$d"
+done
+```
+
+- Offline/sandboxed fallback: replace `uv run --frozen python` with `.venv/bin/python`.
+
+## 5. Prompt lint
+
+Matches the `prompt lint` step in `.github/workflows/ci.yml`:
+
+```sh
+fail=0
+while IFS= read -r f; do
+  if [ ! -s "$f" ]; then echo "ERROR $f: prompt is empty"; fail=1; continue; fi
+  if ! grep -qi proposal "$f"; then echo "ERROR $f: prompt does not mention 'proposal'"; fail=1; fi
+done < <(find agents -type f -name '*.md' | sort)
+while IFS= read -r f; do
+  n="$(grep -o '{{target_profile}}' "$f" | wc -l)"
+  if [ "$n" -ne 1 ]; then echo "ERROR $f: prompt must contain {{target_profile}} exactly once (found $n)"; fail=1; fi
+done < <(find agents -mindepth 2 -type f -name '*.md' ! -name README.md ! -path 'agents/_shared/*' | sort)
+exit "$fail"
+```
+
+## 6. Antigravity customization checks
+
+Verify `GEMINI.md`, `.agents/hooks.json`, `.agents/plugins/*/*.json`, and `.agents/skills/*/SKILL.md`:
+
+```sh
+bytes="$(wc -c < GEMINI.md)"
+[ "$bytes" -lt 24000 ] || { echo "ERROR: GEMINI.md is $bytes bytes (>= 24000)"; exit 1; }
+[ "$(head -n1 GEMINI.md)" != "---" ] || { echo "ERROR: GEMINI.md must not have YAML frontmatter"; exit 1; }
+jq empty .agents/hooks.json .agents/plugins/*/*.json
+for f in .agents/skills/*/SKILL.md; do
+  dir="$(basename "$(dirname "$f")")"
+  python3 -c '
+import sys, pathlib
+text = pathlib.Path(sys.argv[1]).read_text()
+lines = text.splitlines()
+assert lines and lines[0] == "---", f"{sys.argv[1]}: missing opening ---"
+end = lines.index("---", 1)
+fm = "\n".join(lines[1:end])
+assert f"name: {sys.argv[2]}" in fm, f"{sys.argv[1]}: name does not match {sys.argv[2]}"
+assert "description:" in fm, f"{sys.argv[1]}: missing description"
+' "$f" "$dir"
+done
+```

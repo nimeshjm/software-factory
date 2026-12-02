@@ -1,0 +1,30 @@
+{
+  "owner-safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/guard-owner-actions.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "post-edit-checks": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/post-edit-check.sh",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
