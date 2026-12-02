@@ -117,6 +117,40 @@ def _parse_mcp_response(resp: httpx.Response, *, expected_id: int | str | None =
     return body
 
 
+def _resolve_schema(node: Any, root: Any, _seen: set[str] | None = None) -> dict[str, Any]:
+    if not isinstance(node, dict):
+        return {}
+    ref = node.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return node
+    seen = set(_seen or ())
+    if ref in seen or not isinstance(root, dict):
+        return node
+    seen.add(ref)
+    cur: Any = root
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(cur, dict) or part not in cur:
+            return node
+        cur = cur[part]
+    resolved = _resolve_schema(cur, root, seen)
+    return resolved or node
+
+
+def _schema_summary(schema: dict[str, Any] | None) -> str:
+    if not isinstance(schema, dict):
+        return ""
+    top = _resolve_schema(schema, schema)
+    top_props = top.get("properties") if isinstance(top.get("properties"), dict) else {}
+    parts = [f"top={sorted(top_props)}"]
+    for k in ("query_spec", "query"):
+        if k in top_props:
+            sub = _resolve_schema(top_props.get(k), schema)
+            sub_props = sub.get("properties") if isinstance(sub.get("properties"), dict) else {}
+            parts.append(f"{k}={sorted(sub_props)}")
+    return " [schema keys: " + "; ".join(parts) + "]"
+
+
 def _build_run_query_args(
     input_schema: dict[str, Any] | None,
     *,
@@ -124,19 +158,88 @@ def _build_run_query_args(
     dataset: str,
     query_spec: dict[str, Any],
 ) -> dict[str, Any]:
-    properties = (input_schema or {}).get("properties") or {}
-    env_key = next((k for k in ("environment_slug", "environment") if k in properties), "environment_slug")
-    ds_key = next((k for k in ("dataset_slug", "dataset") if k in properties), "dataset_slug")
-    if "query_spec" in properties:
-        return {env_key: environment, ds_key: dataset, "query_spec": query_spec}
-    if "query" in properties:
-        return {env_key: environment, ds_key: dataset, "query": query_spec}
-    if "calculations" in properties:
-        args = {**query_spec, env_key: environment, ds_key: dataset}
-        if input_schema and input_schema.get("additionalProperties") is False:
-            args = {k: v for k, v in args.items() if k in properties}
+    top_schema = _resolve_schema(input_schema, input_schema)
+    top_props = top_schema.get("properties") if isinstance(top_schema.get("properties"), dict) else {}
+    env_key = next((k for k in ("environment_slug", "environment") if k in top_props), "environment_slug")
+    ds_key = next((k for k in ("dataset_slug", "dataset") if k in top_props), "dataset_slug")
+
+    if "query_spec" in top_props:
+        container_key: str | None = "query_spec"
+    elif "query" in top_props:
+        container_key = "query"
+    elif "calculations" in top_props:
+        container_key = None
+    else:
+        container_key = "query_spec"
+
+    if container_key is not None:
+        spec_schema = _resolve_schema(top_props.get(container_key), input_schema)
+        spec_props = spec_schema.get("properties") if isinstance(spec_schema.get("properties"), dict) else {}
+    else:
+        spec_schema = top_schema
+        spec_props = top_props
+
+    all_props = set(top_props) | set(spec_props)
+    legacy_time_range = "time_range" in all_props and "from" not in all_props
+
+    spec = dict(query_spec)
+    from_val: str | None = None
+    to_val: str | None = None
+    if not legacy_time_range:
+        if "from" in spec:
+            raw_from = spec.pop("from")
+            if raw_from is not None:
+                from_val = str(raw_from)
+        elif "time_range" in spec:
+            tr = spec.pop("time_range")
+            if isinstance(tr, (int, float)) and not isinstance(tr, bool):
+                from_val = f"-{max(1, int(tr))}s"
+            elif tr is not None:
+                from_val = str(tr)
+        elif "start_time" in spec:
+            st = spec.pop("start_time")
+            if st is not None:
+                from_val = str(st)
+
+        if "to" in spec:
+            raw_to = spec.pop("to")
+            if raw_to is not None:
+                to_val = str(raw_to)
+        elif "end_time" in spec:
+            et = spec.pop("end_time")
+            if et is not None:
+                to_val = str(et)
+
+        for removed in ("time_range", "start_time", "end_time"):
+            spec.pop(removed, None)
+
+    if container_key is not None:
+        args: dict[str, Any] = {env_key: environment, ds_key: dataset}
+        if "from" in top_props:
+            if from_val is not None:
+                args["from"] = from_val
+            if to_val is not None:
+                args["to"] = to_val
+        else:
+            if from_val is not None:
+                spec["from"] = from_val
+            if to_val is not None:
+                spec["to"] = to_val
+        if spec_props and spec_schema.get("additionalProperties") is False:
+            spec = {k: v for k, v in spec.items() if k in spec_props}
+        args[container_key] = spec
         return args
-    return {env_key: environment, ds_key: dataset, "query_spec": query_spec}
+
+    args = dict(spec)
+    if from_val is not None:
+        args["from"] = from_val
+    if to_val is not None:
+        args["to"] = to_val
+    args[env_key] = environment
+    args[ds_key] = dataset
+    if top_props and top_schema.get("additionalProperties") is False:
+        args = {k: v for k, v in args.items() if k in top_props}
+    return args
 
 
 def _raise_if_rpc_error(msg: dict[str, Any]) -> None:
@@ -240,6 +343,7 @@ def _mcp_run_query(
                     if isinstance(item, dict) and item.get("type") == "text"
                 ]
                 detail = " ".join(t for t in texts if t) or "run_query returned isError=true"
+                detail += _schema_summary(schema)
                 raise RuntimeError(_redact(f"MCP tool error: {detail}"))
             return result
         finally:
@@ -369,7 +473,8 @@ def _honeycomb_query_impl(query_json: str) -> str:
             raise ValueError("query must be a JSON object")
     except (ValueError, TypeError) as e:
         return f"error: invalid query_json: {e}"
-    spec.setdefault("time_range", 3600)
+    if not any(k in spec for k in ("time_range", "from", "start_time")):
+        spec["time_range"] = 3600
     spec.setdefault("limit", MAX_ROWS)
     hc = get_profile().honeycomb
     if not hc.enabled and os.environ.get("FACTORY_HONEYCOMB_FORCE") != "1":
@@ -393,7 +498,7 @@ def honeycomb_query(query_json: str) -> str:
     """Run a Honeycomb query via MCP against the target's configured dataset and environment.
 
     Args:
-        query_json: JSON query spec, e.g. {"calculations":[{"op":"COUNT"}],"filters":[{"column":"error","op":"=","value":true}],"breakdowns":["error.type"],"time_range":3600,"limit":50}.
+        query_json: JSON query spec, e.g. {"calculations":[{"op":"COUNT"}],"filters":[{"column":"error","op":"=","value":true}],"breakdowns":["error.type"],"from":"-1h","limit":50} (numeric time_range seconds is also accepted and translated).
     """
     try:
         return _honeycomb_query_impl(query_json)

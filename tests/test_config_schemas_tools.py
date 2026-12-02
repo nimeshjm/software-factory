@@ -288,6 +288,100 @@ def test_honeycomb_mcp_sse_and_schemas(monkeypatch):
     )
     assert prose_rows == [{"COUNT": 9}]
 
+    # Top-level from/to with nested query_spec converts time_range -> top-level from
+    top_from_schema = {
+        "properties": {"environment_slug": {}, "dataset_slug": {}, "from": {}, "to": {}, "query_spec": {}},
+    }
+    assert honeycomb._build_run_query_args(
+        top_from_schema,
+        environment="prod",
+        dataset="ds",
+        query_spec={"calculations": [{"op": "COUNT"}], "time_range": 3600, "end_time": 1723593600},
+    ) == {
+        "environment_slug": "prod",
+        "dataset_slug": "ds",
+        "from": "-3600s",
+        "to": "1723593600",
+        "query_spec": {"calculations": [{"op": "COUNT"}]},
+    }
+
+    # Nested $ref query_spec with from/to puts from inside query_spec
+    ref_schema = {
+        "$defs": {
+            "QuerySpec": {
+                "properties": {"calculations": {}, "from": {}, "to": {}},
+                "additionalProperties": False,
+            }
+        },
+        "properties": {
+            "environment_slug": {},
+            "dataset_slug": {},
+            "query_spec": {"$ref": "#/$defs/QuerySpec"},
+        },
+    }
+    assert honeycomb._build_run_query_args(
+        ref_schema,
+        environment="prod",
+        dataset="ds",
+        query_spec={"calculations": [{"op": "COUNT"}], "time_range": 900, "extra": "drop"},
+    ) == {
+        "environment_slug": "prod",
+        "dataset_slug": "ds",
+        "query_spec": {"calculations": [{"op": "COUNT"}], "from": "-900s"},
+    }
+
+    # Flat schema with from/to converts time_range and stringifies start_time/end_time
+    flat_from_schema = {
+        "properties": {"environment_slug": {}, "dataset_slug": {}, "calculations": {}, "from": {}, "to": {}},
+        "additionalProperties": False,
+    }
+    assert honeycomb._build_run_query_args(
+        flat_from_schema,
+        environment="prod",
+        dataset="ds",
+        query_spec={"calculations": [{"op": "COUNT"}], "time_range": 120},
+    ) == {
+        "environment_slug": "prod",
+        "dataset_slug": "ds",
+        "calculations": [{"op": "COUNT"}],
+        "from": "-120s",
+    }
+    assert honeycomb._build_run_query_args(
+        flat_from_schema,
+        environment="prod",
+        dataset="ds",
+        query_spec={"calculations": [{"op": "COUNT"}], "start_time": 1723590000, "end_time": 1723593600},
+    ) == {
+        "environment_slug": "prod",
+        "dataset_slug": "ds",
+        "calculations": [{"op": "COUNT"}],
+        "from": "1723590000",
+        "to": "1723593600",
+    }
+
+    # Direct "from": "-2h" in honeycomb_query passes through without synthesizing time_range
+    direct_handler, direct_seen = _mcp_transport(
+        tools=[{"name": "run_query", "inputSchema": top_from_schema}],
+        call_result={"structuredContent": {"results": [{"COUNT": 1}]}},
+    )
+    monkeypatch.setattr(honeycomb, "_client", lambda: httpx.Client(transport=httpx.MockTransport(direct_handler)))
+    monkeypatch.setenv("HONEYCOMB_QUERY_KEY", "hcxmk_id:secret")
+    monkeypatch.setenv("FACTORY_HONEYCOMB_FORCE", "1")
+    from factory.schemas.target_profile import TargetProfile
+    from factory.tools.profile import set_profile
+
+    set_profile(TargetProfile.model_validate({"honeycomb": {"enabled": True, "dataset": "ds", "environment": "prod"}}))
+    try:
+        assert _unwrap_hc(honeycomb.honeycomb_query('{"calculations":[{"op":"COUNT"}],"from":"-2h"}'))["row_count"] == 1
+        assert direct_seen[3][3]["params"]["arguments"] == {
+            "environment_slug": "prod",
+            "dataset_slug": "ds",
+            "from": "-2h",
+            "query_spec": {"calculations": [{"op": "COUNT"}], "limit": honeycomb.MAX_ROWS},
+        }
+    finally:
+        set_profile(None)
+
 
 def test_honeycomb_mcp_errors_retries_and_wrapping(monkeypatch, set_prof):
     monkeypatch.setenv("HONEYCOMB_QUERY_KEY", "hcxmk_keyid123:secret_456")
@@ -438,7 +532,7 @@ def test_honeycomb_collect_inputs_and_cli(monkeypatch, tmp_path, capsys):
     written = json.loads(cli_out.read_text())
     assert written["enabled"] is True and written["liveness"] == {"events": 15, "window_minutes": 60}
     assert len(written["errors"]) == 1 and written["errors"][0]["signature"] == "ValueError"
-    assert cli_calls[1]["time_range"] == 370
+    assert cli_calls[1]["from"] == "-370s" and "time_range" not in cli_calls[1]
 
     # Exception in main redacts secret from stderr and exits 1
     def boom_mcp(req: httpx.Request) -> httpx.Response:
