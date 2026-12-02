@@ -3,6 +3,7 @@
 - **Main session / orchestration & planning:** Run on **Neon**, **Carbon**, or **Argon** (Gemini 4 flagship/pro tier).
 - **Subagent implementation:** Delegate scoped implementation tasks to subagents using **Hydrogen** (`Model: "flash"`). Escalate to `Model: "pro"` (or `"inherit"` from a Neon/Carbon/Argon session) only when a delegated task requires complex cross-cutting reasoning.
 - **Research:** Use the built-in read-only `research` subagent (`TypeName: "research"`) on **Hydrogen** (`Model: "flash"`) for codebase, API, or quota lookups (or `Model: "pro"` / `"inherit"` on Neon/Carbon/Argon for complex architectural synthesis).
+- **Review (3rd amigo):** Run a dedicated read-only, fresh-context `factory-reviewer` subagent (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent` on `Model: "pro"` / `"inherit"` **Neon** / **Carbon** / **Argon**, or `Model: "flash"` **Hydrogen** for trivial diffs) to review diffs against `CONTRACTS.md`, invariants, and tests before final verification.
 - **Model tier mapping:** `invoke_subagent` accepts tier aliases (`inherit`, `pro`, `flash`, `flash_lite`), while explicit model selection (session selector, `/swarm`) should prefer Gemini 4 **Neon**, **Carbon**, **Argon**, and **Hydrogen**.
 
 ## Project Overview
@@ -42,7 +43,7 @@
 ## Developer Tooling (Antigravity + Gemini)
 
 - **Skills (`.agents/skills/`):**
-  - `factory-orchestrate` — Change workflow from **Neon**/**Carbon**/**Argon** with `CONTRACTS.md`-first updates and `research`/`factory-implementer` on **Hydrogen** (`flash`, `pro` escalation).
+  - `factory-orchestrate` — Change workflow from **Neon**/**Carbon**/**Argon** with `CONTRACTS.md`-first updates, `research`/`factory-implementer` on **Hydrogen** (`flash`, `pro` escalation), and fresh-context read-only `factory-reviewer` (`pro`/`inherit`, `flash` for trivial diffs).
   - `factory-audit` — Read-only daily audit of runs, `/status`, and target issue/PR movement against `HANDOFF.md`.
   - `honeycomb-investigate` — Read-only EU Honeycomb queries for failures, 503/429 retries/switches, token bloat, paid spend, guards, and ticks.
   - `verify-all` — Full local CI matrix matching `.github/workflows/ci.yml` plus `.agents/` validation.
