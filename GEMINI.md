@@ -46,6 +46,7 @@
   - `factory-orchestrate` — Change workflow from **Neon**/**Carbon**/**Argon** with `CONTRACTS.md`-first updates, `research`/`factory-implementer` on **Hydrogen** (`flash`, `pro` escalation), and fresh-context read-only `factory-reviewer` (`pro`/`inherit`, `flash` for trivial diffs).
   - `factory-audit` — Read-only daily audit of runs, `/status`, and target issue/PR movement against `HANDOFF.md`.
   - `honeycomb-investigate` — Read-only EU Honeycomb queries for failures, 503/429 retries/switches, token bloat, paid spend, guards, and ticks.
+  - `plan-issue` — Read-only GitHub issue reader and planner: lists or fetches issues via `gh`, checks `HANDOFF.md`/`CONTRACTS.md`/codebase, and produces an implementation plan for approval.
   - `verify-all` — Full local CI matrix matching `.github/workflows/ci.yml` plus `.agents/` validation.
 - **Plugin (`.agents/plugins/honeycomb-eu/`):** EU Honeycomb MCP (`https://mcp.eu1.honeycomb.io/mcp`, team `nimeshjm-personal`, env `software-factory`, datasets `factory` and `software-factory`).
 

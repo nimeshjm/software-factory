@@ -88,7 +88,14 @@ case "$tool" in
       force_ask "Owner-only action requires explicit approval: control-plane /admin/pause or /admin/resume."
     fi
 
+    # Allowlist strictly read-only single gh commands (used by plan-issue) even with BypassSandbox=true.
+    # Reject any shell metacharacters so chained, redirected, or substituted commands cannot match.
+    re_shell_meta='[;&|<>()$`'"$NL"']'
+    re_gh_readonly='^[[:space:]]*gh[[:space:]]+(issue[[:space:]]+(list|view)|pr[[:space:]]+(list|view))([[:space:]]|$)'
     if [[ "$bypass" == "true" ]]; then
+      if [[ ! "$cmd" =~ $re_shell_meta ]] && [[ "$cmd" =~ $re_gh_readonly ]]; then
+        allow
+      fi
       ask "Command requests BypassSandbox=true."
     fi
 
