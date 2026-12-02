@@ -11,6 +11,7 @@ import {
   countFactoryPRs,
   failureBackoff,
   isDependabot,
+  priorityOf,
   prReferences,
   STALE_GRACE_MIN,
   urgentBugs,
@@ -22,21 +23,9 @@ import { computePaidBudget, computeQuota, isPaused, paidExhausted, utcMonth } fr
 import type { Env, RunRow } from "./types";
 import { IN_FLIGHT_STATUSES } from "./types";
 import { json, startOfUtcDay } from "./util";
-import {
-  AUTO_REFRESH_SECONDS,
-  DEFAULT_UI,
-  STORAGE_PREFIX,
-  issueUrl,
-  prUrl,
-  resolveUi,
-  type DashboardUi,
-} from "./dashboard-shared";
-import { THEMES, dashboardHtmlLegacy } from "./dashboard-legacy";
-import { NEXT_THEMES, dashboardHtmlNext } from "./dashboard-next";
+import { AUTO_REFRESH_SECONDS, STORAGE_PREFIX, THEMES, dashboardHtml, issueUrl, prUrl } from "./dashboard-html";
 
-export { AUTO_REFRESH_SECONDS, DEFAULT_UI, STORAGE_PREFIX, resolveUi, type DashboardUi } from "./dashboard-shared";
-export { THEMES, dashboardHtmlLegacy } from "./dashboard-legacy";
-export { NEXT_THEMES, dashboardHtmlNext } from "./dashboard-next";
+export { AUTO_REFRESH_SECONDS, STORAGE_PREFIX, THEMES, dashboardHtml };
 
 export const DEFAULT_WINDOW_HOURS = 48;
 export const MAX_WINDOW_HOURS = 168;
@@ -112,6 +101,14 @@ export interface Blocker {
   needs_human: boolean;
   /** Raw run error text for `failed-run`; null when the run reported none. */
   detail?: string | null;
+  /** Present when this blocker directly causes an active factory-wide gate (`bugs-first` or `backpressure`). */
+  blocks_factory?: "bugs-first" | "backpressure";
+  /** Open issue number referenced by a PR blocker, when known. */
+  linked_issue?: number;
+  /** Priority number (1-8) from the issue or linked issue's `priority:N` label. */
+  priority?: number;
+  /** True when a `needs-human-pr` also carries `autonomy:lit` (still needs human approval after clearing `needs-human`). */
+  also_lit?: boolean;
 }
 
 export interface RunSummary {
@@ -382,8 +379,8 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
 
   // ---- blocked
   const blocked: Blocker[] = [];
-  const add = (b: Omit<Blocker, "needs_human" | "todo">) =>
-    blocked.push({ ...b, todo: humanTodo(b.kind, b.subject), needs_human: HUMAN_KINDS.has(b.kind) });
+  const add = (b: Omit<Blocker, "needs_human" | "todo"> & { needs_human?: boolean; todo?: string }) =>
+    blocked.push({ ...b, todo: b.todo ?? humanTodo(b.kind, b.subject), needs_human: b.needs_human ?? HUMAN_KINDS.has(b.kind) });
   if (input.paused) {
     add({
       kind: "paused", subject: "factory", title: "Control plane paused", reason: "The kill switch is on: ticks dispatch nothing and webhooks are skipped.",
@@ -428,14 +425,30 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     recentRuns: input.runs.map((r) => ({ agent: r.agent, subject: r.subject, dispatchedAt: r.dispatched_at, status: r.status, stopReason: r.stop_reason ?? null })),
   };
   const titleOf = new Map(issues.map((i) => [i.number, i.title]));
+  const issuePriority = (labels: string[]): number | undefined => {
+    const p = priorityOf(labels);
+    return p < 9 ? p : undefined;
+  };
+  const urgent = urgentBugs(stateLike.openIssues);
+  const urgentNums = new Set(urgent.map((u) => u.number));
+  const linkedOpenIssue = (p: GhPR): GhIssue | undefined => {
+    const info = toPRInfo(p);
+    const matches = issues
+      .filter((i) => prReferences(info, i.number))
+      .sort((a, b) => priorityOf(a.labels) - priorityOf(b.labels) || a.number - b.number);
+    if (!matches.length) return undefined;
+    return matches.find((i) => urgentNums.has(i.number)) ?? matches[0];
+  };
 
   for (const i of issues) {
     const url = i.htmlUrl ?? issueUrl(targetRepo, i.number);
+    const pri = issuePriority(i.labels);
+    const priField = pri !== undefined ? { priority: pri } : {};
     if (i.labels.includes("status:in-progress") && !inFlightIssues.has(i.number)) {
       add({
         kind: "stuck-in-progress", subject: `issue:${i.number}`, title: i.title,
         reason: "Labelled status:in-progress but no run is in flight on it: a run died without resetting the label, so no tick will pick it up.",
-        action: edit(i.number, "--remove-label status:in-progress --add-label status:backlog"), url,
+        action: edit(i.number, "--remove-label status:in-progress --add-label status:backlog"), url, ...priField,
       });
     }
     if (i.labels.includes("status:in-review") && !openPRInfos.some((p) => prReferences(p, i.number))) {
@@ -443,14 +456,14 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
         kind: "orphan-in-review", subject: `issue:${i.number}`, title: i.title,
         reason: "Labelled status:in-review but no open PR references it: the PR merged or closed without the issue moving on.",
         action: `If the PR merged: ${edit(i.number, "--remove-label status:in-review --add-label status:done")} && gh issue close ${i.number} -R ${targetRepo}; otherwise relabel status:backlog.`,
-        url,
+        url, ...priField,
       });
     }
     if (i.labels.includes("status:plan-review") && !i.labels.includes("plan:approved")) {
       add({
         kind: "plan-review", subject: `issue:${i.number}`, title: i.title,
         reason: "The plan is posted and held for a human (risk:high or the plan asked for one). Nothing happens until it is approved.",
-        action: `Read the plan comment, then ${edit(i.number, "--add-label plan:approved")}`, url,
+        action: `Read the plan comment, then ${edit(i.number, "--add-label plan:approved")}`, url, ...priField,
       });
     }
   }
@@ -464,41 +477,43 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       const n = c.issue.number;
       const url = issues.find((i) => i.number === n)?.htmlUrl ?? issueUrl(targetRepo, n);
       const title = titleOf.get(n) ?? "";
+      const pri = issuePriority(c.issue.labels);
+      const priField = pri !== undefined ? { priority: pri } : {};
       if (c.reason === "needs-human") {
         add({
           kind: "needs-human", subject: `issue:${n}`, title,
           reason: `In the ${agent} backlog but parked on a human (needs-human).`,
-          action: `When you have acted: ${edit(n, "--remove-label needs-human")}`, url,
+          action: `When you have acted: ${edit(n, "--remove-label needs-human")}`, url, ...priField,
         });
       } else if (c.reason === "awaiting-risk") {
         add({
           kind: "awaiting-risk", subject: `issue:${n}`, title,
           reason: "Backlog feature with neither risk:low nor risk:high, so the builder cannot size the gate.",
-          action: edit(n, "--add-label risk:low") + "   # or risk:high to hold the plan for review", url,
+          action: edit(n, "--add-label risk:low") + "   # or risk:high to hold the plan for review", url, ...priField,
         });
       } else if (c.reason === "author-not-trusted") {
         add({
           kind: "author-not-trusted", subject: `issue:${n}`, title,
           reason: "Filed by someone who is not a collaborator and not accepted by a human.",
-          action: edit(n, "--add-label factory:accepted"), url,
+          action: edit(n, "--add-label factory:accepted"), url, ...priField,
         });
       } else if (c.reason?.startsWith("blocked-by:")) {
         add({
           kind: "blocked-by", subject: `issue:${n}`, title,
           reason: `Depends on open ${c.reason.slice("blocked-by:".length)}; it is picked up once they close.`,
-          action: "Nothing to do unless the dependency is wrong in the issue body.", url,
+          action: "Nothing to do unless the dependency is wrong in the issue body.", url, ...priField,
         });
       } else if (c.reason?.startsWith("retry-after:")) {
         add({
           kind: "backoff", subject: `issue:${n}`, title,
           reason: `Its last run failed; the tick retries at ${c.reason.slice("retry-after:".length)} (1 failure: 60 min, 2: 180 min, 3 in 24 h: stop).`,
-          action: `Nothing to do unless you want it now: gh workflow run ${agent}.yml -f issue=${n}`, url,
+          action: `Nothing to do unless you want it now: gh workflow run ${agent}.yml -f issue=${n}`, url, ...priField,
         });
       } else if (c.reason?.startsWith("failure-cap:")) {
         add({
           kind: "failure-cap", subject: `issue:${n}`, title,
           reason: `3 or more failed runs in 24 h; the tick stops retrying until ${c.reason.slice("failure-cap:".length)}. Read the failed runs' stop_reason first.`,
-          action: `gh workflow run ${agent}.yml -f issue=${n}`, url,
+          action: `gh workflow run ${agent}.yml -f issue=${n}`, url, ...priField,
         });
       }
     }
@@ -506,13 +521,29 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
 
   for (const p of prs) {
     const url = p.htmlUrl ?? prUrl(targetRepo, p.number);
+    const linked = linkedOpenIssue(p);
+    const linkedPri = linked ? issuePriority(linked.labels) : undefined;
+    const prMeta = {
+      ...(linked ? { linked_issue: linked.number } : {}),
+      ...(linkedPri !== undefined ? { priority: linkedPri } : {}),
+    };
     if (p.labels.includes("needs-human")) {
+      const alsoLit = p.labels.includes("autonomy:lit");
       add({
         kind: "needs-human-pr", subject: `pr:${p.number}`, title: p.title,
         reason: p.labels.includes("revise:attempted")
           ? "revise attempted; a human must take over (see the factory comments on the PR)"
           : "The pipeline could not handle this PR (needs-human); the reviewer skips it.",
-        action: `Fix it by hand, then gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human`, url,
+        action: alsoLit
+          ? `Fix it by hand, then gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human && gh pr review ${p.number} -R ${targetRepo} --approve`
+          : `Fix it by hand, then gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human`,
+        ...(alsoLit
+          ? {
+              also_lit: true,
+              todo: `Take over PR #${p.number}: fix it by hand (see the factory comments), remove needs-human, then approve it on GitHub so the reviewer merges it (autonomy:lit).`,
+            }
+          : {}),
+        url, ...prMeta,
       });
     } else if (p.labels.includes("merge:blocked")) {
       const bl = input.mergeBlockers?.[p.number];
@@ -521,24 +552,31 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
         reason: bl?.length
           ? `Approved, but the merge rules block it: ${bl.join("; ")}.`
           : "Approved, but the merge rules block it (see the factory comment on the PR).",
-        action: `Fix the blockers, or merge it by hand if you accept them: gh pr merge ${p.number} -R ${targetRepo} --squash`, url,
+        action: `Fix the blockers, or merge it by hand if you accept them: gh pr merge ${p.number} -R ${targetRepo} --squash`, url, ...prMeta,
       });
     } else if (p.labels.includes("autonomy:lit")) {
       add({
         kind: "lit-pr", subject: `pr:${p.number}`, title: p.title,
         reason: `Lit PR (${isDependabot(p.author) ? "dependency bump outside dark paths" : p.headRef}): it merges only after a human APPROVED review with green checks and no open threads.`,
-        action: `Review it; an approval dispatches the reviewer, which merges it: gh pr review ${p.number} -R ${targetRepo} --approve`, url,
+        action: `Review it; an approval dispatches the reviewer, which merges it: gh pr review ${p.number} -R ${targetRepo} --approve`, url, ...prMeta,
       });
     }
   }
 
   const builderQueue = queues[0].items;
-  const urgent = urgentBugs(stateLike.openIssues);
   const factoryPrs = countFactoryPRs(openPRInfos);
   let builderGate: string | null = null;
   if (builderQueue.length) {
     if (factoryPrs >= input.maxOpenFactoryPrs) {
       builderGate = "backpressure";
+      const prByNum = new Map(prs.map((p) => [p.number, p]));
+      for (const b of blocked) {
+        const pm = /^pr:(\d+)$/.exec(b.subject);
+        if (pm) {
+          const p = prByNum.get(Number(pm[1]));
+          if (p && countFactoryPRs([toPRInfo(p)]) > 0) b.blocks_factory ??= "backpressure";
+        }
+      }
       add({
         kind: "backpressure", subject: "factory", title: `${factoryPrs} open factory PRs (max ${input.maxOpenFactoryPrs})`,
         reason: "The builder stops while this many feat/ or fix/ PRs are open.",
@@ -546,12 +584,47 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       });
     } else if (urgent.length) {
       builderGate = "bugs_first";
-      add({
-        kind: "bugs-first", subject: "factory", title: `Open bug${urgent.length > 1 ? "s" : ""} ${urgent.map((b) => `#${b.number}`).join(", ")} at priority 1 or 2`,
-        reason: "Bugs first: the builder waits for features while an urgent bug is open and not parked on a human.",
-        action: "Let the bug-fixer finish, or park the bug: " + edit(urgent[0].number, "--add-label needs-human"),
-        url: issueUrl(targetRepo, urgent[0].number),
-      });
+      for (const b of blocked) {
+        const im = /^issue:(\d+)$/.exec(b.subject);
+        if ((im && urgentNums.has(Number(im[1]))) || (b.linked_issue !== undefined && urgentNums.has(b.linked_issue))) {
+          b.blocks_factory = "bugs-first";
+        }
+      }
+      const humanForUrgent = urgent.map((u) =>
+        blocked.filter((b) => b.needs_human && (b.subject === `issue:${u.number}` || b.linked_issue === u.number)),
+      );
+      if (humanForUrgent.every((list) => list.length > 0)) {
+        const urgentBlockers = [...new Set(humanForUrgent.flat())].sort(
+          (a, b) =>
+            BLOCK_ORDER.indexOf(a.kind) - BLOCK_ORDER.indexOf(b.kind)
+            || (a.priority ?? 9) - (b.priority ?? 9)
+            || a.subject.localeCompare(b.subject),
+        );
+        const summary = urgentBlockers
+          .map((b) =>
+            b.subject.startsWith("pr:") && b.linked_issue !== undefined
+              ? `PR #${b.subject.slice(3)} for #${b.linked_issue} (${b.kind})`
+              : b.subject.startsWith("issue:")
+                ? `issue #${b.subject.slice(6)} (${b.kind})`
+                : `${b.subject} (${b.kind})`,
+          )
+          .join(", ");
+        add({
+          kind: "bugs-first", subject: "factory", title: `Open bug${urgent.length > 1 ? "s" : ""} ${urgent.map((b) => `#${b.number}`).join(", ")} at priority 1 or 2`,
+          needs_human: true,
+          todo: `The builder is waiting on urgent bugs that need you first: ${summary}. Clear them, or label a bug needs-human to park it.`,
+          reason: "Bugs first: the builder waits for features while an urgent bug is open, and every urgent bug currently needs a human.",
+          action: urgentBlockers[0].action,
+          url: urgentBlockers[0].url ?? issueUrl(targetRepo, urgent[0].number),
+        });
+      } else {
+        add({
+          kind: "bugs-first", subject: "factory", title: `Open bug${urgent.length > 1 ? "s" : ""} ${urgent.map((b) => `#${b.number}`).join(", ")} at priority 1 or 2`,
+          reason: "Bugs first: the builder waits for features while an urgent bug is open and not parked on a human.",
+          action: "Let the bug-fixer finish, or park the bug: " + edit(urgent[0].number, "--add-label needs-human"),
+          url: issueUrl(targetRepo, urgent[0].number),
+        });
+      }
     } else if (inFlightAgents.has("builder")) builderGate = "in_flight";
     else if (builderQueue.some((c) => c.reason === null) && remaining < AGENT_SPECS.builder.maxModelCalls) builderGate = "quota";
   }
@@ -582,7 +655,18 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       action: `Nothing to do: the paid budget resets at ${costs.today.resets_at}; raise billing.daily_paid_cap_usd to spend more.`, url: null,
     });
   }
-  blocked.sort((a, b) => BLOCK_ORDER.indexOf(a.kind) - BLOCK_ORDER.indexOf(b.kind) || a.subject.localeCompare(b.subject));
+  const subjectNum = (s: string): number => {
+    const m = /^(?:issue|pr):(\d+)$/.exec(s);
+    return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+  };
+  blocked.sort(
+    (a, b) =>
+      BLOCK_ORDER.indexOf(a.kind) - BLOCK_ORDER.indexOf(b.kind)
+      || (a.blocks_factory ? 0 : 1) - (b.blocks_factory ? 0 : 1)
+      || (a.priority ?? 9) - (b.priority ?? 9)
+      || subjectNum(a.subject) - subjectNum(b.subject)
+      || a.subject.localeCompare(b.subject),
+  );
 
   // ---- next
   const reviseItems = (agent: string): QueueItem[] =>
@@ -650,19 +734,12 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
   };
 }
 
-// ------------------------------------------------------------------ HTML
-
-export function dashboardHtml(d: DashboardDoc, ui: DashboardUi = DEFAULT_UI): string {
-  return ui === "old" ? dashboardHtmlLegacy(d) : dashboardHtmlNext(d);
-}
-
 // ------------------------------------------------------------------ I/O
 
 export async function handleDashboard(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const now = new Date();
   const windowHours = clampWindow(url.searchParams.get("hours"));
-  const ui = resolveUi(url.searchParams.get("ui"));
   const since = new Date(now.getTime() - windowHours * 3600_000).toISOString();
   const floor = since < startOfUtcDay(now) ? since : startOfUtcDay(now);
   const [runs, lt, paused, paidBlocked] = await Promise.all([
@@ -701,7 +778,7 @@ export async function handleDashboard(req: Request, env: Env): Promise<Response>
   });
   const wantsHtml = url.searchParams.get("format") !== "json" && (req.headers.get("accept") ?? "").includes("text/html");
   const headers = { "cache-control": "public, max-age=60" };
-  if (wantsHtml) return new Response(dashboardHtml(doc, ui), { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+  if (wantsHtml) return new Response(dashboardHtml(doc), { headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
   const res = json(doc);
   res.headers.set("cache-control", headers["cache-control"]);
   return res;

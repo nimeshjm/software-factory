@@ -4,12 +4,7 @@ import {
   buildDashboard,
   clampWindow,
   dashboardHtml,
-  dashboardHtmlLegacy,
-  dashboardHtmlNext,
-  DEFAULT_UI,
-  NEXT_THEMES,
   nextTickAt,
-  resolveUi,
   THEMES,
   type DashboardInput,
 } from "../src/dashboard";
@@ -140,8 +135,8 @@ describe("buildDashboard", () => {
       ["orphan-in-review", "issue:60", true],
       ["failed-run", "run:dead", true],
       ["plan-review", "issue:116", true],
-      ["needs-human", "issue:117", true],
       ["needs-human", "issue:119", true],
+      ["needs-human", "issue:117", true],
       ["awaiting-risk", "issue:100", true],
       ["author-not-trusted", "issue:101", true],
       ["blocked-by", "issue:102", false],
@@ -336,30 +331,20 @@ describe("helpers and html", () => {
     expect(nextTickAt(new Date("2026-11-12T13:40:00Z")).toISOString()).toBe("2026-11-12T13:45:00.000Z");
     expect(nextTickAt(new Date("2026-11-12T13:45:00Z")).toISOString()).toBe("2026-11-12T14:00:00.000Z");
   });
-  it("resolveUi defaults to old and accepts old/new", () => {
-    expect(DEFAULT_UI).toBe("old");
-    expect(resolveUi(null)).toBe("old");
-    expect(resolveUi("new")).toBe("new");
-    expect(resolveUi("old")).toBe("old");
-    expect(resolveUi("bogus")).toBe("old");
-  });
-  it("renders and escapes in both Old and New UIs", () => {
+  it("renders and escapes untrusted titles without a UI toggle", () => {
     const d = buildDashboard(input({ openIssues: [issue(1, ["feature", "status:backlog"], { title: "<script>alert(1)</script>" })], paused: true }));
-    for (const [ui, expectedWin, expectedToggle] of [
-      [undefined, 'href="?hours=24&ui=old"', 'href="?hours=48&ui=new"'],
-      ["new", 'href="?hours=24&ui=new"', 'href="?hours=48&ui=old"'],
-    ] as const) {
-      const html = dashboardHtml(d, ui);
-      expect(html).toContain("<!doctype html>");
-      expect(html).toContain("PAUSED");
-      expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
-      expect(html).not.toContain("<script>alert");
-      expect(html).toContain("awaiting-risk");
-      expect(html).toContain("<b>To do:</b> Size issue #1: add the label risk:low");
-      expect(html).toContain("you: add risk:low or risk:high");
-      expect(html).toContain(expectedWin);
-      expect(html).toContain(expectedToggle);
-    }
+    const html = dashboardHtml(d);
+    expect(html).toContain("<!doctype html>");
+    expect(html).toContain("PAUSED");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toContain("<script>alert");
+    expect(html).toContain("awaiting-risk");
+    expect(html).toContain("<b>To do:</b> Size issue #1: add the label risk:low");
+    expect(html).toContain("you: add risk:low or risk:high");
+    expect(html).toContain('<a href="?hours=24">');
+    expect(html).not.toContain("ui-toggle");
+    expect(html).not.toContain("ui=old");
+    expect(html).not.toContain("ui=new");
   });
 });
 
@@ -373,20 +358,27 @@ function contrastRatio(a: string, b: string): number {
   return (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 }
 
-describe("html (legacy UI — default): refresh, theme and panels", () => {
+describe("html (flow UI): refresh, theme, panels and left-to-right stages", () => {
   const doc = buildDashboard(
     input({
-      openIssues: [issue(1, ["feature", "status:backlog"], { title: "A very long title ".repeat(6) }), issue(2, ["feature", "status:backlog"])],
-      // overdue-run (waits) sorts before awaiting-risk (you) by severity; the page lists the human card first
-      runs: [run({ id: "stale", agent: "triage", subject: "issue:3", status: "started", dispatched_at: "2026-11-12T12:00:00Z" })],
+      openIssues: [
+        issue(1, ["feature", "status:backlog"], { title: "A very long title ".repeat(6) }),
+        issue(2, ["feature", "status:backlog"]),
+        issue(10, ["feature", "status:plan-review", "risk:high"]),
+      ],
+      openPRs: [pr(20, "dependabot/npm_and_yarn/vitest", { author: "dependabot[bot]", labels: ["autonomy:lit"] })],
+      runs: [
+        run({ id: "stale", agent: "triage", subject: "issue:3", status: "started", dispatched_at: "2026-11-12T12:00:00Z" }),
+        run({ id: "bld", agent: "builder", subject: "issue:4", status: "started", dispatched_at: "2026-11-12T13:35:00Z", workflow_run_url: "https://gh/run/4" }),
+        run({ id: "rev", agent: "reviewer", subject: "pr:21", status: "dispatched", dispatched_at: "2026-11-12T13:38:00Z" }),
+      ],
+      updatedSince: [
+        issue(30, [], { isPullRequest: true, state: "closed", closedAt: "2026-11-12T13:00:00Z", mergedAt: "2026-11-12T13:00:00Z", author: "app/bot" }),
+      ],
     }),
   );
   const html = dashboardHtml(doc);
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-
-  it("defaults to legacy UI when second argument is omitted", () => {
-    expect(html).toBe(dashboardHtmlLegacy(doc));
-  });
 
   it("auto-refresh: no meta refresh, a hidden-until-JS toggle, 60 s", () => {
     expect(AUTO_REFRESH_SECONDS).toBe(60);
@@ -396,8 +388,8 @@ describe("html (legacy UI — default): refresh, theme and panels", () => {
     expect(html).toContain('<span id="arc" class="dim"></span>');
     expect(html).not.toContain("Refreshes every 5 minutes");
     expect(html).toContain("reloads every 60 s while auto-refresh is ticked");
-    expect(html).toContain('<a href="?hours=24&ui=old">');
-    expect(html).toContain('id="ui-toggle" href="?hours=48&ui=new"');
+    expect(html).toContain('<a href="?hours=24">');
+    expect(html).not.toContain("ui-toggle");
   });
 
   it("theme: light / dark / system select, data-theme overrides on the tokens, set before paint", () => {
@@ -405,62 +397,106 @@ describe("html (legacy UI — default): refresh, theme and panels", () => {
     expect(html).toContain('@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#1a1a19');
     expect(html).toContain(':root[data-theme="dark"]{color-scheme:dark;--bg:#1a1a19');
     expect(html.indexOf("factory-dash:theme")).toBeLessThan(html.indexOf("<style>"));
-  });
-
-  it("boot script persists ?ui=old and redirects bare /dashboard to ?ui=new when stored", () => {
     const boot = scripts[0];
-    expect(boot).toContain("factory-dash:theme");
-    expect(boot).toContain("factory-dash:ui");
-    expect(boot).toContain('p.set("ui","new")');
-    expect(boot).toContain("location.replace");
-    const runBoot = (search: string, stored: Record<string, string> = {}) => {
-      const attrs: Record<string, string> = {};
-      let replaced: string | null = null;
-      const d = { documentElement: { setAttribute: (k: string, v: string) => { attrs[k] = v; } } };
-      const loc = { search, hash: "#p-next", replace: (url: string) => { replaced = url; } };
-      const ls = {
-        getItem: (k: string) => (k in stored ? stored[k] : null),
-        setItem: (k: string, v: string) => { stored[k] = v; },
-      };
-      new Function("document", "location", "localStorage", boot)(d, loc, ls);
-      return { attrs, stored, replaced };
-    };
-    expect(runBoot("?hours=24&ui=old")).toMatchObject({ stored: { "factory-dash:ui": "old" }, replaced: null });
-    expect(runBoot("?hours=24", { "factory-dash:ui": "new" })).toMatchObject({ replaced: "?hours=24&ui=new#p-next" });
-    expect(runBoot("", { "factory-dash:ui": "new" })).toMatchObject({ replaced: "?ui=new#p-next" });
-    expect(runBoot("?hours=24", { "factory-dash:ui": "old" })).toMatchObject({ replaced: null });
-    expect(runBoot("", { "factory-dash:theme": "dark" })).toMatchObject({ attrs: { "data-theme": "dark" }, replaced: null });
+    expect(boot).not.toContain("factory-dash:ui");
+    expect(boot).not.toContain("location.replace");
+    const attrs: Record<string, string> = {};
+    const d = { documentElement: { setAttribute: (k: string, v: string) => { attrs[k] = v; } } };
+    const ls = { getItem: (k: string) => (k === "factory-dash:theme" ? "dark" : null) };
+    new Function("document", "localStorage", boot)(d, ls);
+    expect(attrs["data-theme"]).toBe("dark");
   });
 
-  it("inline only: no external scripts or stylesheets, and the scripts parse", () => {
+  it("inline only: no external scripts or stylesheets, and the scripts parse with guarded storage", () => {
     expect(html).not.toMatch(/<script[^>]*\ssrc=|<link[^>]*stylesheet/);
     expect(scripts).toHaveLength(2);
     for (const body of scripts) expect(() => new Function(body)).not.toThrow();
     for (const k of ["localStorage", "sessionStorage"]) {
-      // every storage access sits inside a try block
       const body = scripts.join("\n");
       expect(body.split(k).length - 1).toBe((body.match(new RegExp(`try\\{[^}]*${k}`, "g")) ?? []).length);
     }
   });
 
-  it("panels: native details with counts, Blocked and In flight open, Happened sub-tables collapsed", () => {
+  it("panels: flow board open by default, schedule and telemetry collapsed below", () => {
     const open = (id: string) => new RegExp(`<details class="panel p\\d" id="${id}" open>`).test(html);
     const exists = (id: string) => html.includes(`id="${id}"`);
-    for (const id of ["p-blocked", "p-flight", "p-next", "p-happened", "p-scheduled"]) expect([id, open(id)]).toEqual([id, true]);
-    for (const id of ["p-movement", "p-calls", "p-counts", "p-runs"]) expect([id, exists(id), open(id)]).toEqual([id, true, false]);
-    expect(html).toContain('<summary><h2>In flight <span class="count">(1)</span></h2></summary>');
-    expect(html).toContain('<summary><h3>Runs <span class="count">(1)</span></h3></summary>');
+    expect(open("p-flow")).toBe(true);
+    for (const id of ["p-scheduled", "p-calls", "p-costs", "p-counts", "p-runs"]) {
+      expect([id, exists(id), open(id)]).toEqual([id, true, false]);
+    }
     expect(html).toContain('<details id="p-decisions">');
     expect(html).toContain('<button type="button" id="expand">expand all</button>');
-    expect(html).toContain('<nav aria-label="Sections"><a href="#p-blocked">Blocked</a>');
+    expect(html).toContain('<nav aria-label="Sections"><a href="#p-flow">Flow</a>');
   });
 
-  it("needs-human cards come before waiting ones; long titles truncate with the full text on hover", () => {
-    expect(html.indexOf("</span> awaiting-risk")).toBeGreaterThan(0);
-    expect(html.indexOf("</span> awaiting-risk")).toBeLessThan(html.indexOf("</span> overdue-run"));
+  it("renders 4 flow stages left-to-right and places in-flight runs and blockers in matching stages", () => {
+    const s1 = html.indexOf("1. Intake &amp; Queue");
+    const s2 = html.indexOf("2. Plan &amp; Build");
+    const s3 = html.indexOf("3. Review &amp; Merge");
+    const s4 = html.indexOf("4. Shipped (48 h)");
+    expect(s1).toBeGreaterThan(0);
+    expect(s1).toBeLessThan(s2);
+    expect(s2).toBeLessThan(s3);
+    expect(s3).toBeLessThan(s4);
+
+    // Stage 1: awaiting-risk + triage in-flight
+    expect(html.slice(s1, s2)).toContain("awaiting-risk");
+    expect(html.slice(s1, s2)).toContain("triage");
+    // Stage 2: plan-review + builder in-flight
+    expect(html.slice(s2, s3)).toContain("plan-review");
+    expect(html.slice(s2, s3)).toContain("issue:4");
+    // Stage 3: lit-pr + reviewer in-flight
+    expect(html.slice(s3, s4)).toContain("lit-pr");
+    expect(html.slice(s3, s4)).toContain("pr:21");
+    // Stage 4: shipped PR #30
+    expect(html.slice(s4)).toContain("PR #30");
+
     const t = "A very long title ".repeat(6);
     expect(html).toContain(`<span class="trunc" title="${t}">${t}</span>`);
-    expect(html).toMatch(/<time datetime="2026-11-12T12:00:00Z">11-12 12:00<\/time> <span class="dim">\(1 h 40 min ago\)<\/span>/);
+  });
+
+  it("routes failed-run and otherFlight to their matching stages", () => {
+    const d = buildDashboard(
+      input({
+        runs: [
+          run({ id: "r1", agent: "reviewer", subject: "pr:55", status: "failed", dispatched_at: "2026-11-12T12:00:00Z", finished_at: "2026-11-12T12:05:00Z" }),
+          run({ id: "r2", agent: "security-triage", subject: "2026-11-11", status: "failed", dispatched_at: "2026-11-11T06:00:00Z", finished_at: "2026-11-11T06:02:00Z" }),
+          run({ id: "r3", agent: "incident-responder", subject: "2026-11-12", status: "started", dispatched_at: "2026-11-12T13:35:00Z" }),
+        ],
+      }),
+    );
+    const out = dashboardHtml(d);
+    const s3 = out.indexOf("3. Review &amp; Merge");
+    const s4 = out.indexOf("4. Shipped (48 h)");
+    expect(out.slice(s3, s4)).toContain("reviewer pr:55");
+    expect(out.slice(s4)).toContain("security-triage 2026-11-11");
+    expect(out.slice(s4)).toContain("incident-responder");
+  });
+
+  it("collapses bulk author-not-trusted items (>2) inside details, and keeps <=2 uncollapsed above blocked-by", () => {
+    const bulk = buildDashboard(
+      input({
+        openIssues: [100, 101, 102].map((n) => issue(n, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" })),
+      }),
+    );
+    const bulkHtml = dashboardHtml(bulk);
+    expect(bulkHtml).toContain('<details class="sub-blk" id="p-intake-untrusted">');
+    expect(bulkHtml).toContain("(3 awaiting factory:accepted)");
+
+    const small = buildDashboard(
+      input({
+        openIssues: [
+          issue(99, ["feature", "status:plan-review", "risk:high"]),
+          issue(10, ["feature", "status:backlog", "risk:low"], { body: "Depends on #99" }),
+          issue(2, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" }),
+          issue(11, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" }),
+        ],
+      }),
+    );
+    expect(small.blocked.filter((b) => b.kind === "author-not-trusted").map((b) => b.subject)).toEqual(["issue:2", "issue:11"]);
+    const smallHtml = dashboardHtml(small);
+    expect(smallHtml).not.toContain('id="p-intake-untrusted"');
+    expect(smallHtml.indexOf("issue:2")).toBeLessThan(smallHtml.indexOf("issue:10"));
   });
 
   it("text and status colours pass WCAG AA on the background and cards in both themes", () => {
@@ -470,99 +506,98 @@ describe("html (legacy UI — default): refresh, theme and panels", () => {
   });
 });
 
-describe("html (new UI — ?ui=new)", () => {
-  const doc = buildDashboard(
-    input({
-      openIssues: [issue(1, ["feature", "status:backlog"], { title: "A very long title ".repeat(6) }), issue(2, ["feature", "status:backlog"])],
-      runs: [
-        run({ id: "stale", agent: "triage", subject: "issue:3", status: "started", dispatched_at: "2026-11-12T12:00:00Z" }),
-        run({ id: "bad", agent: "builder", subject: "issue:4", status: "failed", dispatched_at: "2026-11-12T11:00:00Z", finished_at: "2026-11-12T11:10:00Z", model_calls: 12 }),
-      ],
-    }),
-  );
-  const html = dashboardHtml(doc, "new");
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+describe("flow blockers: causal links, priority, bugs-first & two-step PRs (1.1-1.3)", () => {
+  it("1.1 & 1.2: tags urgent bug blockers with blocks_factory, linked_issue, priority, and flips bugs-first to needs_human when all urgent bugs need a human", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [
+          issue(115, ["enhancement", "status:plan-review", "risk:high"]),
+          issue(119, ["bug", "status:in-review", "priority:1"]),
+          issue(120, ["bug", "status:plan-review", "priority:1"]),
+          issue(100, ["enhancement", "status:backlog", "risk:low"]),
+        ],
+        openPRs: [
+          pr(143, "fix/119-sharp", { labels: ["needs-human", "autonomy:lit"] }),
+        ],
+      }),
+    );
 
-  it("matches dashboardHtmlNext when ui is new", () => {
-    expect(html).toBe(dashboardHtmlNext(doc));
+    const plan120 = d.blocked.find((b) => b.subject === "issue:120")!;
+    const plan115 = d.blocked.find((b) => b.subject === "issue:115")!;
+    const pr143 = d.blocked.find((b) => b.subject === "pr:143")!;
+    const bf = d.blocked.find((b) => b.kind === "bugs-first")!;
+
+    expect(plan120).toMatchObject({ kind: "plan-review", blocks_factory: "bugs-first", priority: 1 });
+    expect(plan115.blocks_factory).toBeUndefined();
+    expect(plan115.priority).toBeUndefined();
+    // P1 bug plan sorts ahead of epic #115 inside plan-review
+    expect(d.blocked.indexOf(plan120)).toBeLessThan(d.blocked.indexOf(plan115));
+
+    expect(pr143).toMatchObject({ kind: "needs-human-pr", linked_issue: 119, priority: 1, blocks_factory: "bugs-first", also_lit: true });
+
+    // Every urgent bug (#119 via pr:143, #120 via plan-review) needs a human -> bugs-first flips to needs_human
+    expect(bf.needs_human).toBe(true);
+    expect(bf.todo).toContain("issue #120 (plan-review)");
+    expect(bf.todo).toContain("PR #143 for #119 (needs-human-pr)");
+    expect(bf.reason).toContain("every urgent bug currently needs a human");
+
+    // Top gate callout renders on the HTML page linking both root causes
+    const html = dashboardHtml(d);
+    expect(html).toContain('<section class="gate-banner gate-you" aria-label="Unblocking the factory">');
+    expect(html).toContain("Unblock directly:");
+    expect(html).toContain("blocks factory");
+    expect(html).toContain("P1");
+    expect(html).toContain("issue:120");
+    expect(html).toContain("pr:143");
+    expect(html).toContain("#119");
   });
 
-  it("inline only: no external scripts or stylesheets, 2 valid scripts, safe storage access", () => {
-    expect(html).not.toMatch(/<script[^>]*\ssrc=|<link[^>]*stylesheet/);
-    expect(scripts).toHaveLength(2);
-    for (const body of scripts) expect(() => new Function(body)).not.toThrow();
-    const body = scripts.join("\n");
-    for (const k of ["localStorage", "sessionStorage"]) {
-      const total = body.split(k).length - 1;
-      const guarded = (body.match(new RegExp(`try\\{[^}]*${k}`, "g")) ?? []).length;
-      expect([k, total]).toEqual([k, guarded]);
-    }
+  it("1.2: keeps bugs-first as waits when at least one urgent bug is eligible or in flight", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [
+          issue(120, ["bug", "status:plan-review", "priority:1"]),
+          issue(121, ["bug", "status:backlog", "priority:2"]),
+          issue(100, ["feature", "status:backlog", "risk:low"]),
+        ],
+      }),
+    );
+    const bf = d.blocked.find((b) => b.kind === "bugs-first")!;
+    expect(bf.needs_human).toBe(false);
+    expect(bf.todo).toContain("Nothing to do unless the bug can wait");
   });
 
-  it("boot script runs before <style> and handles theme, density, and ui storage keys", () => {
-    const styleIdx = html.indexOf("<style>");
-    expect(styleIdx).toBeGreaterThan(0);
-    const boot = scripts[0];
-    expect(html.indexOf(boot)).toBeLessThan(styleIdx);
-    expect(boot).toContain("factory-dash:theme");
-    expect(boot).toContain("factory-dash:density");
-    expect(boot).toContain("factory-dash:ui");
-    expect(boot).not.toContain("location.replace");
-    expect(html.indexOf("factory-dash:")).toBeLessThan(styleIdx);
-    const stored: Record<string, string> = {};
-    const d = { documentElement: { setAttribute: () => {} } };
-    const ls = { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } };
-    new Function("document", "location", "localStorage", boot)(d, { search: "?ui=new" }, ls);
-    expect(stored["factory-dash:ui"]).toBe("new");
+  it("1.1: tags factory PRs with blocks_factory: backpressure when backpressure holds the builder", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [issue(10, ["feature", "status:backlog", "risk:low"])],
+        openPRs: [
+          pr(1, "feat/1-a", { labels: ["autonomy:lit"] }),
+          pr(2, "feat/2-b", { labels: ["needs-human"] }),
+          pr(3, "feat/3-c"),
+        ],
+      }),
+    );
+    expect(d.blocked.find((b) => b.subject === "pr:1")?.blocks_factory).toBe("backpressure");
+    expect(d.blocked.find((b) => b.subject === "pr:2")?.blocks_factory).toBe("backpressure");
   });
 
-  it("controls: theme, density, auto-refresh, expand/collapse, and always-visible UI toggle", () => {
-    expect(html).toContain('<div class="ctl" id="ctl" hidden>');
-    expect(html).toContain('<select id="theme" aria-label="Colour theme"><option value="system">system</option><option value="light">light</option><option value="dark">dark</option></select>');
-    expect(html).toContain('<select id="density" aria-label="Layout density"><option value="comfortable">comfortable</option><option value="compact">compact</option></select>');
-    expect(html).toContain('<input type="checkbox" id="ar"> auto-refresh (60 s)');
-    expect(html).toContain('<button type="button" id="expand">Expand all</button>');
-    expect(html).toContain('<button type="button" id="collapse">Collapse all</button>');
-    expect(html).toContain('id="ui-toggle" href="?hours=48&ui=old"');
-  });
-
-  it("panels: native details with expected open/collapsed states", () => {
-    const open = (id: string) => new RegExp(`<details class="panel p\\d" id="${id}" open>`).test(html);
-    const exists = (id: string) => html.includes(`id="${id}"`);
-    for (const id of ["p-blocked", "p-flight", "p-next", "p-happened", "p-scheduled"]) expect([id, open(id)]).toEqual([id, true]);
-    for (const id of ["p-movement", "p-calls", "p-counts", "p-runs"]) expect([id, exists(id), open(id)]).toEqual([id, true, false]);
-    expect(html).toContain('<details id="p-decisions">');
-  });
-
-  it("enhancements: triage filter chips, copy buttons, SVG calls chart, runs filters, action callout, and human-first order", () => {
-    expect(html).toContain('data-filter="all"');
-    expect(html).toContain('data-filter="human"');
-    expect(html).toContain('data-filter="waits"');
-    expect(html).toContain('class="copy-btn" data-copy="');
-    expect(html).toContain('class="calls-svg"');
-    expect(html).toContain('data-run-filter="failed"');
-    expect(html).toContain('<div class="callout">');
-    expect(html.indexOf('<span class="blk-kind">awaiting-risk</span>')).toBeGreaterThan(0);
-    expect(html.indexOf('<span class="blk-kind">awaiting-risk</span>')).toBeLessThan(html.indexOf('<span class="blk-kind">overdue-run</span>'));
-  });
-
-  it("NEXT_THEMES pass WCAG AA (>= 4.5:1) on bg/card/elev and tinted status badges", () => {
-    for (const [name, t] of Object.entries(NEXT_THEMES)) {
-      for (const fg of ["fg", "fg2", "accent", "good", "warn", "bad", "mute"] as const) {
-        for (const bg of ["bg", "card", "elev"] as const) {
-          expect([name, fg, bg, contrastRatio(t[fg], t[bg]) >= 4.5]).toEqual([name, fg, bg, true]);
-        }
-      }
-      for (const [fg, bg] of [
-        ["good", "goodBg"],
-        ["warn", "warnBg"],
-        ["bad", "badBg"],
-        ["mute", "muteBg"],
-        ["accent", "accentBg"],
-      ] as const) {
-        expect([name, fg, bg, contrastRatio(t[fg], t[bg]) >= 4.5]).toEqual([name, fg, bg, true]);
-      }
-    }
+  it("1.3: needs-human-pr with autonomy:lit chains approve in todo/action; without autonomy:lit stays single-step", () => {
+    const d = buildDashboard(
+      input({
+        openPRs: [
+          pr(143, "fix/119-sharp", { labels: ["needs-human", "autonomy:lit"] }),
+          pr(140, "dependabot/npm_and_yarn/vitest", { labels: ["needs-human"] }),
+        ],
+      }),
+    );
+    const lit = d.blocked.find((b) => b.subject === "pr:143")!;
+    const plain = d.blocked.find((b) => b.subject === "pr:140")!;
+    expect(lit.also_lit).toBe(true);
+    expect(lit.todo).toContain("remove needs-human, then approve it on GitHub");
+    expect(lit.action).toBe(`Fix it by hand, then gh pr edit 143 -R ${REPO} --remove-label needs-human && gh pr review 143 -R ${REPO} --approve`);
+    expect(plain.also_lit).toBeUndefined();
+    expect(plain.action).toBe(`Fix it by hand, then gh pr edit 140 -R ${REPO} --remove-label needs-human`);
   });
 });
 
@@ -604,16 +639,14 @@ describe("costs", () => {
     expect(d.blocked.find((b) => b.kind === "paid-budget")?.title).toBe("Paid budget spent: $0.50 of $0.50 today");
   });
 
-  it("renders the tile, panel and run column in both UIs", () => {
+  it("renders the tile, panel and run column", () => {
     const d = buildDashboard(input({ runs, paid }));
-    for (const html of [dashboardHtmlLegacy(d), dashboardHtmlNext(d)]) {
-      expect(html).toContain("Paid spend today");
-      expect(html).toContain("Paid spend: $0.17 in 48 h");
-      expect(html).toContain('id="p-costs"');
-      expect(html).toContain("$0.12");
-      expect(html).toContain(">paid<");
-    }
-    expect(dashboardHtmlNext(d)).toContain('aria-label="Estimated paid spend per UTC day"');
-    expect(dashboardHtmlLegacy(buildDashboard(input()))).toContain("no paid key");
+    const html = dashboardHtml(d);
+    expect(html).toContain("Paid spend today");
+    expect(html).toContain("Paid spend: $0.17 in 48 h");
+    expect(html).toContain('id="p-costs"');
+    expect(html).toContain("$0.12");
+    expect(html).toContain(">paid<");
+    expect(dashboardHtml(buildDashboard(input()))).toContain("no paid key");
   });
 });
