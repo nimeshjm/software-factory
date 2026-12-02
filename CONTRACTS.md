@@ -15,15 +15,15 @@ Shared shapes between the harness (`factory/`), the workflows (`.github/`, `scri
 - `L116` `## Light/dark` — `classify_autonomy` (`dark` vs `lit`)
 - `L119` `## Merge policy (`factory.policy.merge_policy`)` — Merge gates, Dependabot, `Merge blocked after approval`
 - `L126` `## Control plane HTTP (bearer `FACTORY_TOKEN` unless noted)` — Worker API, `/dashboard`, tick, backoff, webhooks
-- `L148` `## Honeycomb events` — Datasets, OTLP/JSON events, derived columns, `PromptStats`, `Board as code`
-- `L190` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
-- `L195` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard CLIs
-- `L206` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`, models, budget
-- `L258` `## Stop reasons in result.json` — `stop_reason` values & errors
-- `L266` `## Post-step rules the scripts must honour` — Post-step apply, `Review event`, `Salvage`, `Plan comment`, `Amigos footer`
-- `L285` `## Three amigos` — Human/agent boundary contract links
-- `L288` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
-- `L314` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
+- `L149` `## Honeycomb events` — Datasets, OTLP/JSON events, derived columns, `PromptStats`, `Board as code`
+- `L191` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
+- `L196` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard CLIs
+- `L208` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`, models, budget
+- `L260` `## Stop reasons in result.json` — `stop_reason` values & errors
+- `L268` `## Post-step rules the scripts must honour` — Post-step apply, `Review event`, `Salvage`, `Plan comment`, `Amigos footer`
+- `L287` `## Three amigos` — Human/agent boundary contract links
+- `L290` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
+- `L316` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
 
 ## Principles
 - **Agents propose, pipelines act.** Agent process receives `GEMINI_API_KEY`, optional `GEMINI_FREE_API_KEY`, `HONEYCOMB_QUERY_KEY` (`incident-responder` only — read-only Honeycomb Management API key `<KEY_ID>:<KEY_SECRET>` with `Model Context Protocol: Read` + `Environments: Read`, sent as `Authorization: Bearer` to `factory.config.json#honeycomb.mcp_url`), and `TAVILY_API_KEY` (`builder`/`bug-fixer` only, inside tool only, never exported to shell tools); never GitHub, Cloudflare, or smoke tokens.
@@ -57,7 +57,7 @@ Shared shapes between the harness (`factory/`), the workflows (`.github/`, `scri
 - `factory.json`: target profile (`factory.yml` on default branch), normalised via `validate-profile --write` (schema in Target profile).
 - `deploy.json` (verifier): `{expected_sha, observed_sha|null, matched, elapsed_s, version_url}`, or `{skipped: true}` when `profile.smoke.version` is null.
 - `smoke.json` (verifier): `{passed, tests[{name, status, error|null}]}`
-- `honeycomb.json` (verifier, incident): `{enabled, liveness{events, window_minutes}|null, errors[{signature, count, first_seen, last_seen, sample{...}}], error?: string}` (gathered via Honeycomb MCP `run_query`; `verifier` queries both `liveness` and post-deploy `errors` over `min(errors.window_minutes * 60, max(300, elapsed_s + 120))` from `inputs/deploy.json`, or `min(errors.window_minutes * 60, liveness.window_minutes * 60, 900)` when skipped/absent, and on query failure writes `{enabled: true, liveness: null, errors: [], error: "honeycomb query failed"}`; `incident-responder` queries `errors` over `errors.window_minutes`).
+- `honeycomb.json` (verifier, incident): `{enabled, liveness{events, min_events, passed, window_minutes}|null, errors[{signature, count, first_seen, last_seen, sample{...}}], error?: string}` (`passed = events >= min_events`; gathered via Honeycomb MCP `run_query`; `verifier` queries both `liveness` and post-deploy `errors` over `min(errors.window_minutes * 60, max(300, elapsed_s + 120))` from `inputs/deploy.json`, or `min(errors.window_minutes * 60, liveness.window_minutes * 60, 900)` when skipped/absent, and on query failure writes `{enabled: true, liveness: null, errors: [], error: "honeycomb query failed"}`; `incident-responder` queries `errors` over `errors.window_minutes`).
 - `security.json` (security-triage): see Security triage.
 - `context/`: files matched by `profile.context_files` (globs allowed) from default branch, when present.
 

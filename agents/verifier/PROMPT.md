@@ -69,9 +69,11 @@ Do not assume any specific endpoint, path or schedule; use only what the inputs 
 2. Smoke: `smoke.passed` must be true. A failing test is a fail; quote its name and `error` (first 300 chars).
 3. Liveness (only if `honeycomb.enabled` is true): if `honeycomb.error` is present, record Honeycomb checks
    (liveness and new errors) as "unknown: <error>" and do not fail on them (do not treat `errors: []` as 0
-   errors). Otherwise, when `liveness` is not null, `liveness.events` must be at least the configured
-   minimum for the window; zero means scheduled or background work may be dead: fail. If `enabled` is
-   false, record "liveness: not enabled" and do not fail on it.
+   errors). Otherwise, when `liveness` is not null, `liveness.passed` must be true (`liveness.events >=
+   liveness.min_events`). If `liveness.passed` is false (for example, `0` events when `min_events` is `1`),
+   record `"Liveness: fail (...)"` and set `outcome` to `"fail"` — never report `"Liveness: pass"` when
+   `liveness.passed` is false or `events < min_events`. If `enabled` is false, record "liveness: not enabled"
+   and do not fail on it.
 4. New errors (only if `honeycomb.enabled` is true and `honeycomb.error` is absent): `errors` is already
    scoped by the pipeline to the post-deploy window; any entry in `errors` whose `count` is at least 3 is
    a regression candidate: fail and list the signatures.

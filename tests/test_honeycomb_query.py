@@ -133,7 +133,7 @@ def test_collect_inputs_verifier_runs_liveness_and_post_deploy_errors(monkeypatc
     )
 
     assert res["enabled"] is True
-    assert res["liveness"] == {"events": 17, "window_minutes": 120}
+    assert res["liveness"] == {"events": 17, "min_events": 1, "passed": True, "window_minutes": 120}
     assert len(res["errors"]) == 1
     assert res["errors"][0]["signature"] == "TimeoutError|POST /pay"
     assert res["errors"][0]["count"] == 4
@@ -271,6 +271,21 @@ def test_collect_inputs_incident_responder_skips_empty_group_by_lists(monkeypatc
     )
     assert seen == []
     assert res_none == {"enabled": True, "liveness": None, "errors": []}
+
+
+def test_collect_inputs_liveness_passed_flag(monkeypatch):
+    def zero_run_query(*args: Any, **kwargs: Any) -> Any:
+        return _mcp_response([])
+
+    monkeypatch.setattr(honeycomb, "run_query", zero_run_query)
+    res_zero = _call_collect(monkeypatch, _profile(liveness_window=120), agent="verifier", deploy={"skipped": True})
+    assert res_zero["liveness"] == {"events": 0, "min_events": 1, "passed": False, "window_minutes": 120}
+
+    prof_two = _profile(liveness_window=120)
+    prof_two.honeycomb.liveness.min_events = 2
+    monkeypatch.setattr(honeycomb, "run_query", lambda *a, **kw: _mcp_response([{"COUNT()": 2}]))
+    res_two = _call_collect(monkeypatch, prof_two, agent="verifier", deploy={"skipped": True})
+    assert res_two["liveness"] == {"events": 2, "min_events": 2, "passed": True, "window_minutes": 120}
 
 
 # ---------------------------------------------------------------------------

@@ -530,9 +530,16 @@ def test_honeycomb_collect_inputs_and_cli(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(honeycomb, "_client", lambda: httpx.Client(transport=httpx.MockTransport(cli_mcp)))
     assert honeycomb.main(["--profile", str(enabled_prof), "--agent", "verifier", "--out", str(cli_out), "--deploy", str(deploy_path)]) == 0
     written = json.loads(cli_out.read_text())
-    assert written["enabled"] is True and written["liveness"] == {"events": 15, "window_minutes": 60}
+    assert written["enabled"] is True and written["liveness"] == {
+        "events": 15,
+        "min_events": 1,
+        "passed": True,
+        "window_minutes": 60,
+    }
     assert len(written["errors"]) == 1 and written["errors"][0]["signature"] == "ValueError"
     assert cli_calls[1]["from"] == "-370s" and "time_range" not in cli_calls[1]
+    cli_err = capsys.readouterr().err
+    assert "honeycomb: liveness=15/1 (passed=True) errors=1" in cli_err
 
     # Exception in main redacts secret from stderr and exits 1
     def boom_mcp(req: httpx.Request) -> httpx.Response:
@@ -570,7 +577,7 @@ def test_honeycomb_collect_inputs_and_cli(monkeypatch, tmp_path, capsys):
     res = honeycomb.collect_inputs(
         prof, agent="verifier", mcp_url="https://hc.example/mcp", key="k", deploy={"elapsed_s": 250}, now=now
     )
-    assert res["liveness"] == {"events": 12, "window_minutes": 60}
+    assert res["liveness"] == {"events": 12, "min_events": 1, "passed": True, "window_minutes": 60}
     assert queries[1]["time_range"] == 370
     assert res["errors"] == [
         {
@@ -587,6 +594,74 @@ def test_honeycomb_collect_inputs_and_cli(monkeypatch, tmp_path, capsys):
     inc = honeycomb.collect_inputs(prof, agent="incident-responder", mcp_url="https://hc.example/mcp", key="k", now=now)
     assert inc["liveness"] is None
     assert queries[0]["time_range"] == 1440 * 60
+
+
+def test_honeycomb_row_parsing_compact_and_fallbacks(monkeypatch, capsys):
+    # group + data merge, nested results.rows, and summary fallback
+    assert honeycomb._extract_rows(
+        {"data": {"results": [{"group": {"http.route": "/api"}, "data": {"COUNT": 5}}]}}
+    ) == [{"http.route": "/api", "COUNT": 5}]
+    assert honeycomb._extract_rows({"results": {"rows": [{"count": 8, "name": "job"}]}}) == [
+        {"count": 8, "name": "job"}
+    ]
+    assert honeycomb._extract_rows({"data": {"summary": {"data": {"COUNT()": 42}}}}) == [{"COUNT()": 42}]
+
+    # Markdown table fallback & _row_count variants
+    md = "Query results:\n\n| error.type | COUNT() |\n| --- | ---: |\n| ValueError | 7 |\n"
+    rows = honeycomb.parse_query_rows({"content": [{"type": "text", "text": md}]})
+    assert rows == [{"error.type": "ValueError", "COUNT()": 7}]
+    assert honeycomb._row_count(rows[0]) == 7
+    assert honeycomb._row_count({"count": "11"}) == 11
+    assert honeycomb._row_count({"COUNT": True}) == 0
+
+    # compact() truncation above MAX_ROWS (50)
+    many = [{"data": {"i": i}} for i in range(60)]
+    compacted = honeycomb.compact({"data": {"results": many}})
+    assert compacted["row_count"] == 60
+    assert len(compacted["rows"]) == honeycomb.MAX_ROWS
+    assert compacted["truncated"] is True
+
+    # JSON-RPC batch list response & tools/list failure falling back to default schema + unrecognized empty diagnostic
+    def batch_and_list_fail(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode()) if req.content else None
+        if req.method == "DELETE":
+            return httpx.Response(200)
+        m = (body or {}).get("method")
+        if m == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "b1"},
+                json=[{"jsonrpc": "2.0", "id": 1, "result": {}}],
+            )
+        if m == "notifications/initialized":
+            return httpx.Response(202)
+        if m == "tools/list":
+            return httpx.Response(500, text="tools/list broken")
+        if m == "tools/call":
+            assert body["params"]["arguments"] == {
+                "environment_slug": "e",
+                "dataset_slug": "d",
+                "query_spec": {"from": "-60s"},
+            }
+            return httpx.Response(
+                200,
+                json=[
+                    {"jsonrpc": "2.0", "method": "notifications/progress"},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "result": {"content": [{"type": "text", "text": "unexpected prose secret hcxmk_abc:xyz"}]},
+                    },
+                ],
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(honeycomb, "_client", lambda: httpx.Client(transport=httpx.MockTransport(batch_and_list_fail)))
+    res = honeycomb.run_query({"time_range": 60}, mcp_url="https://hc.example/mcp", dataset="d", environment="e", key="k")
+    assert res == {"complete": True, "data": {"results": []}}
+    diag = capsys.readouterr().err
+    assert "parsed 0 rows from MCP response" in diag
+    assert "hcxmk_abc:xyz" not in diag and "[REDACTED]" in diag
 
 
 def test_skip_dirs_extended_by_profile(ws, set_prof):

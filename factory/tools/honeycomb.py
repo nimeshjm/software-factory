@@ -375,27 +375,132 @@ def _strip_code_fence(text: str) -> str:
     return s.strip()
 
 
+_MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+
+
+def _coerce_cell(val: str) -> Any:
+    s = val.strip()
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d+\.\d+", s):
+        return float(s)
+    return s
+
+
+def _split_md_row(line: str) -> list[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        s = s[:-1]
+    return [c.strip() for c in s.split("|")]
+
+
+def _parse_markdown_table(text: str) -> list[dict[str, Any]]:
+    lines = text.splitlines()
+    for i in range(len(lines) - 1):
+        if "|" not in lines[i] or not _MD_SEP_RE.match(lines[i + 1]):
+            continue
+        headers = _split_md_row(lines[i])
+        if not headers or not any(headers):
+            continue
+        rows: list[dict[str, Any]] = []
+        for row_line in lines[i + 2 :]:
+            if "|" not in row_line or not row_line.strip():
+                break
+            cells = _split_md_row(row_line)
+            if len(cells) != len(headers):
+                continue
+            rows.append({h: _coerce_cell(c) for h, c in zip(headers, cells)})
+        if rows:
+            return rows
+    return []
+
+
+def _row_count(row: dict[str, Any]) -> int:
+    for k in ("COUNT", "count", "COUNT()"):
+        if k in row and row[k] is not None and not isinstance(row[k], bool):
+            try:
+                return int(float(row[k]))
+            except (TypeError, ValueError):
+                pass
+    for k, v in row.items():
+        if k.lower() in ("count", "count()") and v is not None and not isinstance(v, bool):
+            try:
+                return int(float(v))
+            except (TypeError, ValueError):
+                pass
+    return 0
+
+
 def _extract_rows(payload: Any) -> list[dict[str, Any]]:
     raw: Any = None
+    data = payload.get("data") if isinstance(payload, dict) else None
     if isinstance(payload, list):
         raw = payload
     elif isinstance(payload, dict):
-        data = payload.get("data")
         if isinstance(data, dict) and isinstance(data.get("results"), list):
             raw = data["results"]
         elif isinstance(payload.get("results"), list):
             raw = payload["results"]
+        elif isinstance(payload.get("results"), dict):
+            res = payload["results"]
+            for k in ("rows", "results", "data"):
+                if isinstance(res.get(k), list):
+                    raw = res[k]
+                    break
         elif isinstance(payload.get("rows"), list):
             raw = payload["rows"]
+        elif isinstance(payload.get("table"), dict) and isinstance(payload["table"].get("rows"), list):
+            raw = payload["table"]["rows"]
+        elif isinstance(data, list):
+            raw = data
+
+    if raw is None and isinstance(payload, dict):
+        summary = None
+        if isinstance(data, dict) and isinstance(data.get("summary"), dict):
+            summary = data["summary"]
+        elif isinstance(payload.get("summary"), dict):
+            summary = payload["summary"]
+        elif isinstance(payload.get("results"), dict) and isinstance(payload["results"].get("summary"), dict):
+            summary = payload["results"]["summary"]
+        if summary is not None:
+            raw = [summary]
+
     if not isinstance(raw, list):
         return []
     rows: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
+        group = item.get("group")
         inner = item.get("data")
-        rows.append(inner if isinstance(inner, dict) else item)
+        if isinstance(group, dict) and isinstance(inner, dict):
+            rows.append({**group, **inner})
+        elif isinstance(inner, dict):
+            rows.append(inner)
+        else:
+            rows.append(item)
     return rows
+
+
+def _is_recognized_empty_payload(payload: Any) -> bool:
+    if isinstance(payload, list):
+        return len(payload) == 0
+    if not isinstance(payload, dict):
+        return False
+    data = payload.get("data")
+    if isinstance(data, dict) and isinstance(data.get("results"), list):
+        return True
+    if isinstance(payload.get("results"), list) or isinstance(payload.get("rows"), list):
+        return True
+    if isinstance(payload.get("results"), dict):
+        res = payload["results"]
+        if any(isinstance(res.get(k), list) for k in ("rows", "results", "data")):
+            return True
+    if isinstance(payload.get("table"), dict) and isinstance(payload["table"].get("rows"), list):
+        return True
+    return isinstance(data, list)
 
 
 def parse_query_rows(mcp_result: dict[str, Any]) -> list[dict[str, Any]]:
@@ -410,20 +515,51 @@ def parse_query_rows(mcp_result: dict[str, Any]) -> list[dict[str, Any]]:
         cleaned = _strip_code_fence(raw_text)
         if not cleaned:
             continue
+        parsed_any = False
         try:
             rows.extend(_extract_rows(json.loads(cleaned)))
-            continue
+            parsed_any = True
         except ValueError:
             pass
-        for m in _FENCE_RE.finditer(raw_text):
-            block = m.group(1).strip()
-            if not block:
-                continue
-            try:
-                rows.extend(_extract_rows(json.loads(block)))
-            except ValueError:
-                continue
+        if not parsed_any:
+            for m in _FENCE_RE.finditer(raw_text):
+                block = m.group(1).strip()
+                if not block:
+                    continue
+                try:
+                    rows.extend(_extract_rows(json.loads(block)))
+                    parsed_any = True
+                except ValueError:
+                    continue
+        if not parsed_any:
+            rows.extend(_parse_markdown_table(raw_text))
     return rows
+
+
+def _diagnose_empty_result(mcp_result: dict[str, Any]) -> None:
+    structured = mcp_result.get("structuredContent")
+    if structured is not None:
+        if _is_recognized_empty_payload(structured):
+            return
+        snippet = json.dumps(structured, default=str)[:200]
+        sys.stderr.write(_redact(f"honeycomb: parsed 0 rows from MCP response (keys={sorted(mcp_result)}; snippet={snippet})\n"))
+        return
+    texts = [
+        str(item.get("text") or "").strip()
+        for item in (mcp_result.get("content") or [])
+        if isinstance(item, dict) and item.get("type") == "text"
+    ]
+    joined = "\n".join(t for t in texts if t)
+    if not joined:
+        return
+    cleaned = _strip_code_fence(joined)
+    try:
+        if _is_recognized_empty_payload(json.loads(cleaned)):
+            return
+    except ValueError:
+        pass
+    snippet = re.sub(r"\s+", " ", joined)[:200]
+    sys.stderr.write(_redact(f"honeycomb: parsed 0 rows from MCP response (keys={sorted(mcp_result)}; snippet={snippet})\n"))
 
 
 def run_query(
@@ -444,6 +580,8 @@ def run_query(
         sleep=sleep,
     )
     rows = parse_query_rows(result)
+    if not rows:
+        _diagnose_empty_result(result)
     return {"complete": True, "data": {"results": [{"data": r} for r in rows]}}
 
 
@@ -544,8 +682,14 @@ def collect_inputs(
             sleep=sleep,
         )
         live_rows = [r.get("data", r) for r in (live_body.get("data") or {}).get("results", [])]
-        events = int((live_rows[0] if live_rows else {}).get("COUNT") or 0)
-        liveness = {"events": events, "window_minutes": hc.liveness.window_minutes}
+        events = _row_count(live_rows[0]) if live_rows else 0
+        min_events = hc.liveness.min_events
+        liveness = {
+            "events": events,
+            "min_events": min_events,
+            "passed": events >= min_events,
+            "window_minutes": hc.liveness.window_minutes,
+        }
 
     if agent == "verifier":
         if (
@@ -593,10 +737,10 @@ def collect_inputs(
             built.append(
                 {
                     "signature": sig,
-                    "count": int(r.get("COUNT") or 0),
+                    "count": _row_count(r),
                     "first_seen": first_seen,
                     "last_seen": last_seen,
-                    "sample": {k: v for k, v in r.items() if k != "COUNT"},
+                    "sample": {k: v for k, v in r.items() if k.lower() not in ("count", "count()")},
                 }
             )
         errors = built
@@ -634,6 +778,9 @@ def main(argv: list[str] | None = None) -> int:
                     deploy = loaded
         result = collect_inputs(profile, agent=ns.agent, mcp_url=mcp_url, key=key, deploy=deploy)
         out_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
+        live = result.get("liveness")
+        live_str = f"{live['events']}/{live['min_events']} (passed={live['passed']})" if live else "skipped"
+        sys.stderr.write(f"honeycomb: liveness={live_str} errors={len(result.get('errors') or [])}\n")
         return 0
     except Exception as e:  # noqa: BLE001 - CLI reports clean redacted error and exits 1
         sys.stderr.write(_redact(f"error: {type(e).__name__}: {e}\n"))
