@@ -663,6 +663,14 @@ def test_honeycomb_row_parsing_compact_and_fallbacks(monkeypatch, capsys):
     assert "parsed 0 rows from MCP response" in diag
     assert "hcxmk_abc:xyz" not in diag and "[REDACTED]" in diag
 
+    md_1col = "# Results\n| COUNT |\n| --- |\n| 294 |\n| 0 |\n| 294 |\n\n# Time Series\n| TIME | COUNT |\n| --- | --- |\n| t1 | 10 |\n"
+    rows_1col = honeycomb.parse_query_rows({"content": [{"type": "text", "text": md_1col}]})
+    assert rows_1col[0] == {"COUNT": 294}
+    assert honeycomb._row_count(rows_1col[0]) == 294
+
+    md_hr = "# Results\n| COUNT |\n| --- |\n| 0 |\n---\nMetadata: elapsed_str: 40ms\n"
+    assert honeycomb.parse_query_rows({"content": [{"type": "text", "text": md_hr}]}) == [{"COUNT": 0}]
+
 
 def test_skip_dirs_extended_by_profile(ws, set_prof):
     for d in ("node_modules", "build", "gen", "src"):

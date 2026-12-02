@@ -375,7 +375,7 @@ def _strip_code_fence(text: str) -> str:
     return s.strip()
 
 
-_MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+_MD_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)*\s*:?-{3,}:?\s*\|?\s*$")
 
 
 def _coerce_cell(val: str) -> Any:
@@ -399,7 +399,7 @@ def _split_md_row(line: str) -> list[str]:
 def _parse_markdown_table(text: str) -> list[dict[str, Any]]:
     lines = text.splitlines()
     for i in range(len(lines) - 1):
-        if "|" not in lines[i] or not _MD_SEP_RE.match(lines[i + 1]):
+        if "|" not in lines[i] or "|" not in lines[i + 1] or not _MD_SEP_RE.match(lines[i + 1]):
             continue
         headers = _split_md_row(lines[i])
         if not headers or not any(headers):
