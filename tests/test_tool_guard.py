@@ -281,3 +281,13 @@ def test_url_allowed_any_host_keeps_baseline():
     assert url_allowed("https://anything.example.net:8443/", ["*"])[0] == "fetch_url_shape"
     assert url_allowed("https://10.0.0.5/", ["*"])[0] == "fetch_private_address"
     assert url_allowed("https://169.254.169.254/", ["*"])[0] == "fetch_private_address"
+
+
+def test_honeycomb_guard_cap(ws):
+    log = GuardLog()
+    g = ToolGuard(log, None, HOSTS)
+    for _ in range(8):
+        assert _hook(g, "honeycomb_query", query_json="{}") is False
+    blocked = _hook(g, "honeycomb_query", query_json="{}")
+    assert blocked.startswith("[tool_guard] Blocked honeycomb_cap:")
+    assert log.events[-1]["guard"] == "tool_guard" and log.events[-1]["rule"] == "honeycomb_cap"

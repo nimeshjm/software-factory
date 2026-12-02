@@ -1,46 +1,346 @@
-"""Honeycomb Query Data API wrapper (read-only)."""
+"""Honeycomb Streamable HTTP MCP client, agent tool, and pre-step input collector."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import math
 import os
+import re
+import sys
 import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
 from strands import tool
 
-from factory.config import load_config
+from factory.config import load_config, load_profile_file
 
 from .profile import get_profile
 
 MAX_ROWS = 50
+MAX_CHARS = 8_000
+MCP_PROTOCOL_VERSION = "2025-03-26"
+TIMEOUT = 30.0
+MAX_429_WAIT_S = 10.0
 
 
 def _client() -> httpx.Client:
     """Overridable in tests (monkeypatch to inject a MockTransport)."""
-    return httpx.Client(timeout=30.0)
+    return httpx.Client(trust_env=False, timeout=TIMEOUT)
 
 
-def run_query(query_spec: dict[str, Any], *, api_base: str, dataset: str, environment: str | None = None,
-              key: str, sleep=time.sleep) -> dict[str, Any]:
-    base = api_base.rstrip("/")
-    headers = {"X-Honeycomb-Team": key, "Content-Type": "application/json"}
+def _redact(text: str) -> str:
+    from factory.guards.output_guard import redact  # lazy: the guards package imports factory.tools
+
+    return redact(text)
+
+
+def _retry_after_s(raw: str | None) -> float:
+    val = 2.0
+    if raw:
+        try:
+            parsed = float(raw.strip())
+            if math.isfinite(parsed):
+                val = parsed
+        except ValueError:
+            pass
+    return max(1.0, min(MAX_429_WAIT_S, val))
+
+
+def _pick_rpc_dict(items: list[Any], expected_id: int | str | None = None) -> dict[str, Any] | None:
+    candidates = [x for x in items if isinstance(x, dict) and ("result" in x or "error" in x)]
+    if not candidates:
+        return None
+    if expected_id is not None:
+        for c in candidates:
+            if c.get("id") == expected_id:
+                return c
+    return candidates[0]
+
+
+def _parse_mcp_response(resp: httpx.Response, *, expected_id: int | str | None = None) -> dict[str, Any]:
+    ctype = (resp.headers.get("content-type") or "").lower()
+    text = resp.text
+    stripped = text.lstrip()
+    is_sse = "text/event-stream" in ctype or (
+        not stripped.startswith(("{", "[")) and stripped.startswith(("event:", "data:"))
+    )
+    if is_sse:
+        payloads: list[dict[str, Any]] = []
+        data_lines: list[str] = []
+
+        def flush() -> None:
+            if not data_lines:
+                return
+            raw_data = "\n".join(data_lines).strip()
+            data_lines.clear()
+            if not raw_data:
+                return
+            try:
+                parsed = json.loads(raw_data)
+            except ValueError:
+                return
+            items = parsed if isinstance(parsed, list) else [parsed]
+            for item in items:
+                if isinstance(item, dict) and ("result" in item or "error" in item):
+                    payloads.append(item)
+
+        for raw_line in text.splitlines():
+            line = raw_line.rstrip("\r")
+            if line == "":
+                flush()
+            elif line.startswith(":"):
+                continue
+            elif line.startswith("data:"):
+                data_lines.append(line[6:] if line.startswith("data: ") else line[5:])
+        flush()
+
+        if not payloads:
+            raise ValueError("SSE response contained no JSON-RPC result or error")
+        if expected_id is not None:
+            for p in reversed(payloads):
+                if p.get("id") == expected_id:
+                    return p
+        return payloads[-1]
+
+    body = resp.json()
+    if isinstance(body, list):
+        picked = _pick_rpc_dict(body, expected_id=expected_id)
+        if picked is None:
+            raise ValueError("JSON-RPC batch contained no result or error")
+        return picked
+    if not isinstance(body, dict):
+        raise ValueError(f"unexpected MCP response type: {type(body).__name__}")
+    return body
+
+
+def _build_run_query_args(
+    input_schema: dict[str, Any] | None,
+    *,
+    environment: str,
+    dataset: str,
+    query_spec: dict[str, Any],
+) -> dict[str, Any]:
+    properties = (input_schema or {}).get("properties") or {}
+    env_key = next((k for k in ("environment_slug", "environment") if k in properties), "environment_slug")
+    ds_key = next((k for k in ("dataset_slug", "dataset") if k in properties), "dataset_slug")
+    if "query_spec" in properties:
+        return {env_key: environment, ds_key: dataset, "query_spec": query_spec}
+    if "query" in properties:
+        return {env_key: environment, ds_key: dataset, "query": query_spec}
+    if "calculations" in properties:
+        args = {**query_spec, env_key: environment, ds_key: dataset}
+        if input_schema and input_schema.get("additionalProperties") is False:
+            args = {k: v for k, v in args.items() if k in properties}
+        return args
+    return {env_key: environment, ds_key: dataset, "query_spec": query_spec}
+
+
+def _raise_if_rpc_error(msg: dict[str, Any]) -> None:
+    err = msg.get("error")
+    if err is None:
+        return
+    if isinstance(err, dict):
+        code = err.get("code")
+        detail = err.get("message") or str(err)
+        text = f"MCP JSON-RPC error ({code}): {detail}" if code is not None else f"MCP JSON-RPC error: {detail}"
+    else:
+        text = f"MCP JSON-RPC error: {err}"
+    raise RuntimeError(_redact(text))
+
+
+def _mcp_run_query(
+    query_spec: dict[str, Any],
+    *,
+    mcp_url: str,
+    dataset: str,
+    environment: str,
+    key: str,
+    sleep=time.sleep,
+) -> dict[str, Any]:
+    base_headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+    }
+
+    def _post(client: httpx.Client, payload: dict[str, Any], session_id: str | None) -> httpx.Response:
+        headers = dict(base_headers)
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        r = client.post(mcp_url, headers=headers, json=payload)
+        if r.status_code == 429:
+            sleep(_retry_after_s(r.headers.get("retry-after")))
+            r = client.post(mcp_url, headers=headers, json=payload)
+        r.raise_for_status()
+        return r
+
+    session_id: str | None = None
     with _client() as c:
-        r = c.post(f"{base}/1/queries/{dataset}", headers=headers, json=query_spec)
-        r.raise_for_status()
-        qid = r.json()["id"]
-        r = c.post(f"{base}/1/query_results/{dataset}", headers=headers, json={"query_id": qid, "disable_series": True})
-        r.raise_for_status()
-        rid = r.json()["id"]
-        for _ in range(30):
-            r = c.get(f"{base}/1/query_results/{dataset}/{rid}", headers=headers)
-            r.raise_for_status()
-            body = r.json()
-            if body.get("complete"):
-                return body
-            sleep(1.0)
-    raise TimeoutError("honeycomb query did not complete in time")
+        try:
+            init_resp = _post(
+                c,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": {"name": "software-factory", "version": "0.1.0"},
+                    },
+                },
+                None,
+            )
+            session_id = init_resp.headers.get("mcp-session-id") or session_id
+            _raise_if_rpc_error(_parse_mcp_response(init_resp, expected_id=1))
+
+            notif_resp = _post(c, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session_id)
+            session_id = notif_resp.headers.get("mcp-session-id") or session_id
+
+            schema: dict[str, Any] | None = None
+            try:
+                list_resp = _post(c, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, session_id)
+                list_msg = _parse_mcp_response(list_resp, expected_id=2)
+                if "error" not in list_msg:
+                    for t in (list_msg.get("result") or {}).get("tools") or []:
+                        if isinstance(t, dict) and t.get("name") == "run_query":
+                            s = t.get("inputSchema")
+                            if isinstance(s, dict):
+                                schema = s
+                            break
+            except Exception:  # noqa: BLE001 - fall back to default run_query schema
+                schema = None
+
+            args = _build_run_query_args(schema, environment=environment, dataset=dataset, query_spec=query_spec)
+            call_resp = _post(
+                c,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "run_query", "arguments": args},
+                },
+                session_id,
+            )
+            call_msg = _parse_mcp_response(call_resp, expected_id=3)
+            _raise_if_rpc_error(call_msg)
+
+            result = call_msg.get("result")
+            if not isinstance(result, dict):
+                raise RuntimeError("MCP tools/call response missing result object")
+            if result.get("isError"):
+                texts = [
+                    str(item.get("text") or "").strip()
+                    for item in (result.get("content") or [])
+                    if isinstance(item, dict) and item.get("type") == "text"
+                ]
+                detail = " ".join(t for t in texts if t) or "run_query returned isError=true"
+                raise RuntimeError(_redact(f"MCP tool error: {detail}"))
+            return result
+        finally:
+            if session_id:
+                try:
+                    c.delete(
+                        mcp_url,
+                        headers={
+                            "Authorization": f"Bearer {key}",
+                            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+                            "Mcp-Session-Id": session_id,
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - best-effort session cleanup
+                    pass
+
+
+_FENCE_RE = re.compile(r"```(?:[A-Za-z0-9_-]+)?[ \t]*\r?\n(.*?)```", re.DOTALL)
+
+
+def _strip_code_fence(text: str) -> str:
+    s = text.strip()
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+        s = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    return s.strip()
+
+
+def _extract_rows(payload: Any) -> list[dict[str, Any]]:
+    raw: Any = None
+    if isinstance(payload, list):
+        raw = payload
+    elif isinstance(payload, dict):
+        data = payload.get("data")
+        if isinstance(data, dict) and isinstance(data.get("results"), list):
+            raw = data["results"]
+        elif isinstance(payload.get("results"), list):
+            raw = payload["results"]
+        elif isinstance(payload.get("rows"), list):
+            raw = payload["rows"]
+    if not isinstance(raw, list):
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        inner = item.get("data")
+        rows.append(inner if isinstance(inner, dict) else item)
+    return rows
+
+
+def parse_query_rows(mcp_result: dict[str, Any]) -> list[dict[str, Any]]:
+    structured = mcp_result.get("structuredContent")
+    if structured:
+        return _extract_rows(structured)
+    rows: list[dict[str, Any]] = []
+    for item in mcp_result.get("content") or []:
+        if not (isinstance(item, dict) and item.get("type") == "text"):
+            continue
+        raw_text = str(item.get("text") or "")
+        cleaned = _strip_code_fence(raw_text)
+        if not cleaned:
+            continue
+        try:
+            rows.extend(_extract_rows(json.loads(cleaned)))
+            continue
+        except ValueError:
+            pass
+        for m in _FENCE_RE.finditer(raw_text):
+            block = m.group(1).strip()
+            if not block:
+                continue
+            try:
+                rows.extend(_extract_rows(json.loads(block)))
+            except ValueError:
+                continue
+    return rows
+
+
+def run_query(
+    query_spec: dict[str, Any],
+    *,
+    mcp_url: str,
+    dataset: str,
+    environment: str,
+    key: str,
+    sleep=time.sleep,
+) -> dict[str, Any]:
+    result = _mcp_run_query(
+        query_spec,
+        mcp_url=mcp_url,
+        dataset=dataset,
+        environment=environment,
+        key=key,
+        sleep=sleep,
+    )
+    rows = parse_query_rows(result)
+    return {"complete": True, "data": {"results": [{"data": r} for r in rows]}}
 
 
 def compact(body: dict[str, Any], max_rows: int = MAX_ROWS) -> dict[str, Any]:
@@ -48,13 +348,18 @@ def compact(body: dict[str, Any], max_rows: int = MAX_ROWS) -> dict[str, Any]:
     return {"row_count": len(rows), "rows": rows[:max_rows], "truncated": len(rows) > max_rows}
 
 
-@tool
-def honeycomb_query(query_json: str) -> str:
-    """Run a Honeycomb query (Query Data API) against the target's configured dataset and return compact rows.
+def _wrap_untrusted(text: str) -> str:
+    safe = re.sub(r"</untrusted", "&lt;/untrusted", text, flags=re.IGNORECASE)
+    prefix = '<untrusted source="honeycomb_query">\n'
+    suffix = "\n</untrusted>"
+    budget = MAX_CHARS - len(prefix) - len(suffix)
+    if len(safe) > budget:
+        note = "...[truncated]"
+        safe = safe[: max(0, budget - len(note))] + note
+    return f"{prefix}{safe}{suffix}"
 
-    Args:
-        query_json: JSON query spec, e.g. {"calculations":[{"op":"COUNT"}],"filters":[{"column":"error","op":"=","value":true}],"breakdowns":["error.type"],"time_range":3600,"limit":50}.
-    """
+
+def _honeycomb_query_impl(query_json: str) -> str:
     key = os.environ.get("HONEYCOMB_QUERY_KEY")
     if not key:
         return "error: HONEYCOMB_QUERY_KEY is not set"
@@ -62,7 +367,7 @@ def honeycomb_query(query_json: str) -> str:
         spec = json.loads(query_json)
         if not isinstance(spec, dict):
             raise ValueError("query must be a JSON object")
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         return f"error: invalid query_json: {e}"
     spec.setdefault("time_range", 3600)
     spec.setdefault("limit", MAX_ROWS)
@@ -71,9 +376,164 @@ def honeycomb_query(query_json: str) -> str:
         return "error: honeycomb is disabled in the target profile (honeycomb.enabled=false)"
     if not hc.dataset:
         return "error: honeycomb.dataset is not set in the target profile"
+    if not hc.environment:
+        return "error: honeycomb.environment is not set in the target profile"
+    body = run_query(
+        spec,
+        mcp_url=load_config()["honeycomb"]["mcp_url"],
+        dataset=hc.dataset,
+        environment=hc.environment,
+        key=key,
+    )
+    return _wrap_untrusted(json.dumps(compact(body), separators=(",", ":"), default=str))
+
+
+@tool
+def honeycomb_query(query_json: str) -> str:
+    """Run a Honeycomb query via MCP against the target's configured dataset and environment.
+
+    Args:
+        query_json: JSON query spec, e.g. {"calculations":[{"op":"COUNT"}],"filters":[{"column":"error","op":"=","value":true}],"breakdowns":["error.type"],"time_range":3600,"limit":50}.
+    """
     try:
-        body = run_query(spec, api_base=load_config()["honeycomb"]["api_base"], dataset=hc.dataset,
-                         environment=hc.environment, key=key)
+        return _honeycomb_query_impl(query_json)
+    except httpx.HTTPStatusError as e:
+        return f"error: honeycomb query failed: HTTP {e.response.status_code}"
     except Exception as e:  # noqa: BLE001 - tool must never raise into the loop
-        return f"error: honeycomb query failed: {type(e).__name__}: {e}"[:500]
-    return json.dumps(compact(body), separators=(",", ":"), default=str)[:20_000]
+        return _redact(f"error: honeycomb query failed: {type(e).__name__}: {e}")[:500]
+
+
+def collect_inputs(
+    profile,
+    *,
+    agent: str = "",
+    mcp_url: str,
+    key: str,
+    deploy: dict[str, Any] | None = None,
+    now: datetime | None = None,
+    sleep=time.sleep,
+) -> dict[str, Any]:
+    hc = profile.honeycomb
+    if not hc.enabled:
+        return {"enabled": False, "liveness": None, "errors": []}
+    if not hc.dataset:
+        raise ValueError("profile honeycomb.enabled is true but honeycomb.dataset is not set")
+    if not hc.environment:
+        raise ValueError("profile honeycomb.enabled is true but honeycomb.environment is not set")
+
+    now = now or datetime.now(timezone.utc)
+    liveness: dict[str, Any] | None = None
+    if agent != "incident-responder":
+        live_spec = {
+            "calculations": [{"op": "COUNT"}],
+            "filters": list(hc.liveness.filters),
+            "filter_combination": "AND",
+            "time_range": hc.liveness.window_minutes * 60,
+        }
+        live_body = run_query(
+            live_spec,
+            mcp_url=mcp_url,
+            dataset=hc.dataset,
+            environment=hc.environment,
+            key=key,
+            sleep=sleep,
+        )
+        live_rows = [r.get("data", r) for r in (live_body.get("data") or {}).get("results", [])]
+        events = int((live_rows[0] if live_rows else {}).get("COUNT") or 0)
+        liveness = {"events": events, "window_minutes": hc.liveness.window_minutes}
+
+    if agent == "verifier":
+        if (
+            isinstance(deploy, dict)
+            and not deploy.get("skipped")
+            and isinstance(deploy.get("elapsed_s"), (int, float))
+            and not isinstance(deploy.get("elapsed_s"), bool)
+        ):
+            err_window_s = min(hc.errors.window_minutes * 60, max(300, int(deploy["elapsed_s"]) + 120))
+        else:
+            err_window_s = min(hc.errors.window_minutes * 60, hc.liveness.window_minutes * 60, 900)
+    else:
+        err_window_s = hc.errors.window_minutes * 60
+
+    first_seen = (now - timedelta(seconds=err_window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    last_seen = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    errors: list[dict[str, Any]] = []
+    for cols in (hc.errors.group_by, hc.errors.fallback_group_by):
+        if not cols:
+            continue
+        err_spec = {
+            "calculations": [{"op": "COUNT"}],
+            "filters": list(hc.errors.filters),
+            "filter_combination": "AND",
+            "breakdowns": list(cols),
+            "orders": [{"op": "COUNT", "order": "descending"}],
+            "limit": MAX_ROWS,
+            "time_range": err_window_s,
+        }
+        err_body = run_query(
+            err_spec,
+            mcp_url=mcp_url,
+            dataset=hc.dataset,
+            environment=hc.environment,
+            key=key,
+            sleep=sleep,
+        )
+        err_rows = [r.get("data", r) for r in (err_body.get("data") or {}).get("results", [])]
+        built: list[dict[str, Any]] = []
+        for r in err_rows:
+            sig = "|".join(str(r.get(c, "") if r.get(c) is not None else "") for c in cols)
+            if sig.replace("|", "") == "":
+                continue
+            built.append(
+                {
+                    "signature": sig,
+                    "count": int(r.get("COUNT") or 0),
+                    "first_seen": first_seen,
+                    "last_seen": last_seen,
+                    "sample": {k: v for k, v in r.items() if k != "COUNT"},
+                }
+            )
+        errors = built
+        if errors:
+            break
+
+    return {"enabled": True, "liveness": liveness, "errors": errors}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m factory.tools.honeycomb")
+    ap.add_argument("--profile", required=True, help="normalised target profile JSON (inputs/factory.json)")
+    ap.add_argument("--agent", default="", help="agent name (e.g. verifier, incident-responder)")
+    ap.add_argument("--out", required=True, help="output path for inputs/honeycomb.json")
+    ap.add_argument("--deploy", help="optional deploy.json path for verifier error window calculation")
+    ns = ap.parse_args(argv)
+
+    try:
+        profile = load_profile_file(ns.profile)
+        out_path = Path(ns.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if not profile.honeycomb.enabled:
+            out_path.write_text(json.dumps({"enabled": False, "liveness": None, "errors": []}) + "\n", encoding="utf-8")
+            return 0
+        key = os.environ.get("HONEYCOMB_QUERY_KEY", "")
+        if not key:
+            raise ValueError("HONEYCOMB_QUERY_KEY is required when honeycomb.enabled is true")
+        mcp_url = load_config()["honeycomb"]["mcp_url"]
+        deploy: dict[str, Any] | None = None
+        if ns.deploy:
+            dp = Path(ns.deploy)
+            if dp.is_file():
+                loaded = json.loads(dp.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    deploy = loaded
+        result = collect_inputs(profile, agent=ns.agent, mcp_url=mcp_url, key=key, deploy=deploy)
+        out_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
+        return 0
+    except Exception as e:  # noqa: BLE001 - CLI reports clean redacted error and exits 1
+        sys.stderr.write(_redact(f"error: {type(e).__name__}: {e}\n"))
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

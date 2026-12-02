@@ -26,7 +26,7 @@ Shared shapes between the harness (`factory/`), the workflows (`.github/`, `scri
 - `L314` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
 
 ## Principles
-- **Agents propose, pipelines act.** Agent process receives `GEMINI_API_KEY`, optional `GEMINI_FREE_API_KEY`, `HONEYCOMB_QUERY_KEY` (`incident-responder` only), and `TAVILY_API_KEY` (`builder`/`bug-fixer` only, inside tool only, never exported to shell tools); never GitHub, Cloudflare, or smoke tokens.
+- **Agents propose, pipelines act.** Agent process receives `GEMINI_API_KEY`, optional `GEMINI_FREE_API_KEY`, `HONEYCOMB_QUERY_KEY` (`incident-responder` only — read-only Honeycomb Management API key `<KEY_ID>:<KEY_SECRET>` with `Model Context Protocol: Read` + `Environments: Read`, sent as `Authorization: Bearer` to `factory.config.json#honeycomb.mcp_url`), and `TAVILY_API_KEY` (`builder`/`bug-fixer` only, inside tool only, never exported to shell tools); never GitHub, Cloudflare, or smoke tokens.
 - Every run writes `out/result.json`; success = `stop_reason == "end_turn"` + schema-valid `out/proposal.json`.
 - Deterministic policy: `factory/policy/` (Python, pure, unit-tested) and `control-plane/src/preflight.ts` (TypeScript, pure, unit-tested).
 
@@ -38,7 +38,7 @@ Shared shapes between the harness (`factory/`), the workflows (`.github/`, `scri
 
 ## Harness CLI
 `uv run python -m factory.run --agent <name> --phase <phase> --inputs inputs/ --out out/ [--dry-run]`
-- Env: `GEMINI_API_KEY`, `GEMINI_FREE_API_KEY` (optional; Key tiers), `PAID_ALLOWANCE_USD` (per phase from `run-phases.sh`; Daily paid budget), `WORKSPACE`, `FACTORY_RUN_ID`, `OTEL_*` (optional), `HONEYCOMB_QUERY_KEY` (incident only), `TAVILY_API_KEY` (builder/bug-fixer only; optional, `web_search` returns `"not configured"` without it). Exit `0` only on success; always writes `out/result.json`.
+- Env: `GEMINI_API_KEY`, `GEMINI_FREE_API_KEY` (optional; Key tiers), `PAID_ALLOWANCE_USD` (per phase from `run-phases.sh`; Daily paid budget), `WORKSPACE`, `FACTORY_RUN_ID`, `OTEL_*` (optional), `HONEYCOMB_QUERY_KEY` (incident only in harness; also pre-step for `verifier`/`incident-responder`; read-only Honeycomb Management API key `<KEY_ID>:<KEY_SECRET>` for `honeycomb.mcp_url`, never exported to shell tools), `TAVILY_API_KEY` (builder/bug-fixer only; optional, `web_search` returns `"not configured"` without it). Exit `0` only on success; always writes `out/result.json`.
 
 **Budget wrap-up (`factory/guards/budget_guard.py`, `BudgetGuard`):** beside `LatencyGuard`. On `AfterToolsEvent`, checks `agent.event_loop_metrics.latest_agent_invocation` (`usage.totalTokens`, `len(cycles)`) and `QuotaGuard` call count. Once any hits its soft threshold, sets `event.end_turn = "[budget_guard] budget nearly spent, finish now with the proposal"` once and records guard event `budget_guard/soft_nudge` (`detail`: `tokens=<used>/<cap>`, `turns=...`, or `calls=...`).
 - Soft thresholds (defined caps only): `floor(soft_fraction × limits.total_tokens)`, `floor(soft_fraction × limits.turns)`, `min(floor(soft_fraction × max_model_calls), max_model_calls − finalize_reserve)`; defaults `soft_fraction = 0.85` (`factory.config.json#context.budget_soft_fraction`), `finalize_reserve = 3`.
@@ -57,7 +57,7 @@ Shared shapes between the harness (`factory/`), the workflows (`.github/`, `scri
 - `factory.json`: target profile (`factory.yml` on default branch), normalised via `validate-profile --write` (schema in Target profile).
 - `deploy.json` (verifier): `{expected_sha, observed_sha|null, matched, elapsed_s, version_url}`, or `{skipped: true}` when `profile.smoke.version` is null.
 - `smoke.json` (verifier): `{passed, tests[{name, status, error|null}]}`
-- `honeycomb.json` (verifier, incident): `{enabled, liveness{events, window_minutes}|null, errors[{signature, count, first_seen, last_seen, sample{...}}]}`
+- `honeycomb.json` (verifier, incident): `{enabled, liveness{events, window_minutes}|null, errors[{signature, count, first_seen, last_seen, sample{...}}], error?: string}` (gathered via Honeycomb MCP `run_query`; `verifier` queries both `liveness` and post-deploy `errors` over `min(errors.window_minutes * 60, max(300, elapsed_s + 120))` from `inputs/deploy.json`, or `min(errors.window_minutes * 60, liveness.window_minutes * 60, 900)` when skipped/absent, and on query failure writes `{enabled: true, liveness: null, errors: [], error: "honeycomb query failed"}`; `incident-responder` queries `errors` over `errors.window_minutes`).
 - `security.json` (security-triage): see Security triage.
 - `context/`: files matched by `profile.context_files` (globs allowed) from default branch, when present.
 
@@ -195,7 +195,7 @@ Two datasets in one EU environment (`factory.config.json#honeycomb.api_base`; 10
 
 ## Harness CLIs used by the scripts (implemented in `factory/`)
 - `uv run python -m factory.schemas validate --agent A --phase P --file out/proposal.json` → exit `0` valid / `1` invalid; `dump [dir]` writes schemas.
-- `uv run python -m factory.guards.output_guard --file F [--file G] [--profile inputs/factory.json]` → `{"blocked": bool, "findings": [str]}`, exit `2` if blocked (baseline: `hcaik_`, `ghs_`, `ghp_`, `github_pat_`, `AIza`, `tvly-`, private-key headers + `profile.secrets.patterns`).
+- `uv run python -m factory.guards.output_guard --file F [--file G] [--profile inputs/factory.json]` → `{"blocked": bool, "findings": [str]}`, exit `2` if blocked (baseline: `hc[a-z](?:ik|lk|mk)_` [with optional `:<secret>`], `ghs_`, `ghp_`, `github_pat_`, `AIza`, `tvly-`, private-key headers + `profile.secrets.patterns`).
 - `uv run python -m factory.schemas validate-profile --file inputs/factory.json [--write]` → exit `0`/`1`; YAML/JSON; `--write` normalises.
 - `uv run python -m factory.policy classify-autonomy --pr inputs/pr.json --factory inputs/factory.json` → `dark|lit`.
 - `uv run python -m factory.policy merge-policy --pr inputs/pr.json --factory inputs/factory.json [--plan-files out/plan_files.json] --trigger cron|webhook` → `{"merge": bool, "reasons": [str], "approved": bool}`.
@@ -203,6 +203,7 @@ Two datasets in one EU environment (`factory.config.json#honeycomb.api_base`; 10
 - `uv run python -m factory.policy reuse-review --pr inputs/pr.json --head-sha <sha>` → exit `0` + `ReviewProposal` `{verdict, summary_md}` when Dependabot & `pr.json.factory_review` matches `<sha>` with `**Verdict:** <verdict>`; else exit `3`.
 - `uv run python -m factory.policy amigos --factory inputs/factory.json` → `{"product": [..], "development": [..], "testing": [..], "two_hats": {"<login>": [..]}, "any": bool}`.
 - `uv run python -m factory.schemas check-context --profile inputs/factory.json --root <dir>` → exit `0` if `profile.context_files` total ≤ `profile.limits.max_context_chars`, else `1` (`<path> <chars>` + total on stderr; CI checks `examples/fantasy-football`).
+- `uv run python -m factory.tools.honeycomb --profile inputs/factory.json --agent <agent> --out inputs/honeycomb.json [--deploy inputs/deploy.json]` → queries Honeycomb Streamable HTTP MCP (`factory.config.json#honeycomb.mcp_url`, `run_query`) with `Authorization: Bearer $HONEYCOMB_QUERY_KEY` and writes `inputs/honeycomb.json`; exit `0` on success, `1` on failure.
 
 ## Web research (`web_search`, `fetch_url`) and spikes
 Available in builder/bug-fixer `research` and `implement` only (never `plan`), disabled unless `profile.web.allowed_hosts` is non-empty. All output is untrusted literal data.
@@ -281,7 +282,7 @@ Strands `tool_use` on structured output → `end_turn` (`success: true` when pro
 - On non-zero harness exit, `run-phases.sh` prints `::error::harness failed for phase <p>` + `::error::phase <p> result: stop_reason=… model_calls=… total_tokens=… models=… switches=… error=…` (or `phase <p> wrote no result.json`).
 - **Plan comment** (`apply_plan`): `<!-- factory:plan -->`, `<!-- factory:plan-files {...} -->`, `### Plan at a glance` (`Steps`, `Files` backticked, `Needs a human` [`no` | `yes: <risk_notes; ...>`], `Gate` [`implement follows in this run` | `held: <reasons>; add plan:approved to continue` | `held: needs_human; fix the issue, remove needs-human and set status:backlog` | `held: plan edits protected paths <backticked>; agents cannot edit them (factory.yml protected.paths). Make the change by hand or change the profile, then remove needs-human and set status:backlog` — protected wins], `Amigos` [omitted if none]), sanitised `plan_md`, `_Factory run <id>_`.
 - **Amigos footer:** if `factory.policy amigos` has `any: true`, plan `Amigos` row + review last line read `product @a, @b · development @c · testing @d` + ` · two hats: @a (product, development)` (if multi-role). Review footer appends `Questions for the human are for product and testing; merge of a lit PR needs an APPROVED review from one of these logins.`
-- `honeycomb.liveness.filters` / `errors.filters` pass verbatim to Honeycomb Query API; if `honeycomb.enabled` false, pre-step writes `{"enabled": false}`.
+- `honeycomb.liveness.filters` / `errors.filters` pass verbatim to Honeycomb MCP `run_query` (`factory.config.json#honeycomb.mcp_url`); if `honeycomb.enabled` false, pre-step writes `{"enabled": false, "liveness": null, "errors": []}`. Agent tool `honeycomb_query` (`factory/tools/honeycomb.py`) reads `mcp_url` from `factory.config.json#honeycomb.mcp_url`, requires `HONEYCOMB_QUERY_KEY`, `honeycomb.enabled` (or `FACTORY_HONEYCOMB_FORCE=1`), `honeycomb.dataset`, and `honeycomb.environment`, wraps compact JSON (`row_count`, `rows[:50]`, `truncated`) in `<untrusted source="honeycomb_query">...</untrusted>` (capped ≤ `8000` chars), never raises, and `ToolGuard` enforces `HONEYCOMB_CAP = 8` (`honeycomb_cap`).
 
 ## Three amigos
 Human/agent trio boundary is in [`docs/three-amigos.md`](docs/three-amigos.md); contract shapes: `amigos` and `plan_review` in Target profile, `Plan hold` and `Resume` in Labels, amigo approval rule in Merge policy, `### Plan at a glance` and `Amigos footer` in Post-step rules, `ReviewProposal` (`agent_checks`, `questions_for_human` prefixed `(product)`/`(development)`/`(testing)`), and `context_oversize` (`limits.max_context_chars`).
@@ -357,15 +358,15 @@ web:
   allowed_hosts: []            # "host", "*.suffix" (subdomains only), or ["*"]; [] disables web/spikes
 honeycomb:
   enabled: false
-  dataset: null
-  environment: null
+  dataset: null                # required when enabled: true
+  environment: null            # required when enabled: true (MCP environment_slug)
   liveness: { filters: [], window_minutes: 120, min_events: 1 }
   errors: { filters: [], window_minutes: 1440, group_by: [], fallback_group_by: [] }
 ```
 
 Legacy `smoke.version_path: /version` migrates to `smoke.version.path` with `auth_header: x-dashboard-token` + warning.
 
-**Baseline (compiled in, profile can only add):** `fetch_url` (`https` only, no private/loopback, redirects re-checked against `web.allowed_hosts` [`["*"]` = any public host], 200 KB / 2 MB JSON, 20 fetches & 10 searches/phase, 10 s timeout); shell deny (`git push`, `gh `, `sudo`, `curl|wget` outside `factory.config.json#allowed_hosts`, `rm -rf` outside workspace, `&`/`nohup`); path deny (outside `WORKSPACE`, `.git/**`, `.github/**`, `factory.yml`); secrets (`hcaik_`, `ghs_`, `ghp_`, `github_pat_`, `AIza`, `tvly-`, private-key headers); never-export env (`GEMINI`, `TAVILY`, `GITHUB_`, `GH_`, `OTEL_`, `HONEYCOMB`, `FACTORY_`, `ACTIONS_`, `RUNNER_`). `classify_autonomy` forces `lit` on `factory.yml`/`.github/**`. Strings ≤ `400` chars, lists ≤ `50` items.
+**Baseline (compiled in, profile can only add):** `fetch_url` (`https` only, no private/loopback, redirects re-checked against `web.allowed_hosts` [`["*"]` = any public host], 200 KB / 2 MB JSON, 20 fetches & 10 searches/phase, 10 s timeout); shell deny (`git push`, `gh `, `sudo`, `curl|wget` outside `factory.config.json#allowed_hosts`, `rm -rf` outside workspace, `&`/`nohup`); path deny (outside `WORKSPACE`, `.git/**`, `.github/**`, `factory.yml`); secrets (`hc[a-z](?:ik|lk|mk)_` [with optional `:<secret>`], `ghs_`, `ghp_`, `github_pat_`, `AIza`, `tvly-`, private-key headers); never-export env (`GEMINI`, `TAVILY`, `GITHUB_`, `GH_`, `OTEL_`, `HONEYCOMB`, `FACTORY_`, `ACTIONS_`, `RUNNER_`). `classify_autonomy` forces `lit` on `factory.yml`/`.github/**`. Strings ≤ `400` chars, lists ≤ `50` items.
 
 **Amigos validation:** logins match `^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$` lowercase (deduped/role). `plan_review.hold_on` accepts ≤ `20` non-empty labels, rejecting `plan:approved`, `needs-human`, `status:*`. Amigos never render into prompts.
 

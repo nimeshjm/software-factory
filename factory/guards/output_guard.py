@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 ZWSP = "​"
 
 BASELINE_SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
-    "honeycomb_key": re.compile(r"hcaik_[A-Za-z0-9]*"),
+    "honeycomb_key": re.compile(r"hc[a-z](?:ik|lk|mk)_[A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)?"),
     "github_app_token": re.compile(r"ghs_[A-Za-z0-9]*"),
     "github_pat": re.compile(r"ghp_[A-Za-z0-9]*"),
     "github_fine_grained_pat": re.compile(r"github_pat_[A-Za-z0-9_]*"),

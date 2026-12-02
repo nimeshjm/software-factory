@@ -23,6 +23,7 @@ FETCH_CAP = 20  # fetch_url calls per harness process (one phase)
 FETCH_PORT = 443
 SEARCH_CAP = 10  # web_search calls per harness process (one phase)
 SEARCH_QUERY_MAX = 400
+HONEYCOMB_CAP = 8  # honeycomb_query calls per harness process (one phase)
 PATH_TOOLS = {"read_file", "list_files", "search_files", "edit_file"}
 CURL_VALUE_FLAGS = {"-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "-X", "--request", "-o",
                     "--output", "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-b", "--cookie",
@@ -293,6 +294,7 @@ class ToolGuard(HookProvider):
         self.allowed_hosts = _hosts_for(allowed_hosts)
         self.fetches = 0
         self.searches = 0
+        self.honeycomb_queries = 0
 
     def register_hooks(self, registry: HookRegistry, **kwargs) -> None:  # noqa: ANN003
         registry.add_callback(BeforeToolCallEvent, self.before_tool)
@@ -309,6 +311,10 @@ class ToolGuard(HookProvider):
             self.searches += 1
             if self.searches > SEARCH_CAP:
                 verdict = ("search_cap", f"at most {SEARCH_CAP} web_search calls per phase")
+        if name == "honeycomb_query":
+            self.honeycomb_queries += 1
+            if self.honeycomb_queries > HONEYCOMB_CAP:
+                verdict = ("honeycomb_cap", f"at most {HONEYCOMB_CAP} honeycomb_query calls per phase")
         if verdict:
             rule, detail = verdict
             event.cancel_tool = f"[tool_guard] Blocked {rule}: {detail}"

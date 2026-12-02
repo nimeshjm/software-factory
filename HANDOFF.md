@@ -10,6 +10,7 @@ Rewritten 2026-11-25. The history before that is in `git log` (the 2026-11-23 an
 3. **Re-run `HONEYCOMB_CONFIG_KEY=... scripts/honeycomb-board.sh`** once a builder or reviewer run on `9dd65f6` or later has finished: panels 21, 22 and 27 to 29 are skipped until their columns exist (`factory.tool.result_tokens`, `factory.prompt.*`, `factory.task.*`). 30 (cached input) can apply now.
 4. **Security bugs #119 (`sharp`) and #120 (`undici`), priority 1:** they re-plan on their own (see Built 2026-11-25); approve the new plans when they post. While they are open without `needs-human` the builder waits (`bugs_first`).
 5. **Compare `paid_cost_usd` with AI Studio Spend after a week.** Cache reads are now priced at 10% of input (`cached_input`); prices are third-party listings.
+6. **Honeycomb MCP reads (issue #4):** create a read-only Honeycomb Management API key (`Model Context Protocol: Read` + `Environments: Read`), set `HONEYCOMB_QUERY_KEY` (`<KEY_ID>:<KEY_SECRET>`) via `gh secret set`, enable `honeycomb.enabled: true` in target `factory.yml` (mirroring `examples/fantasy-football/factory.yml`), and verify with `gh workflow run verifier.yml -f pr=<N> -f dry_run=true` and `gh workflow run incident-responder.yml -f dry_run=true`.
 
 **First live proofs to check on the next runs** (Honeycomb `software-factory` dataset, or the run log)
 - *Overload wait:* a 503 logs `[model] <id> overloaded (503); waiting 20s` and retry reason `overload_wait`, not an immediate switch. When every free model is overloaded the run stops `model_overloaded` and never shows `switching to the paid key`; only `paid_key:daily_quota` may.
@@ -105,7 +106,7 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 | builder (code) | live: issue 104 went to PR 105, auto-merged dark, verified and closed with no human |
 | builder (spikes) | in progress: see below |
 | bug-fixer | not yet run (has web research) |
-| incident responder | deferred: Honeycomb reads need Enterprise (see Known gaps) |
+| incident responder | ready for dry-run: ported to Honeycomb MCP (issue #4; needs Management API key + `honeycomb.enabled: true`) |
 | security-triage | live: daily at 06:00 UTC since 2026-10-31; created issues 118 to 121; 118 and 121 fixed, 119 and 120 open (see Do next) |
 
 **Web research and spikes** (details in `CONTRACTS.md`, `## Web research (web_search, fetch_url) and spikes`):
@@ -158,7 +159,7 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 
 **Setup is complete:**
 - **GitHub App** `software-factory-agent-bot` (id 5514689), installed on both repos.
-- **Repo secrets:** `GEMINI_API_KEY` (dedicated Google Cloud project `gen-lang-client-0040576374`), `FACTORY_APP_ID`, `FACTORY_APP_PRIVATE_KEY`, `HONEYCOMB_API_KEY`, `HONEYCOMB_QUERY_KEY` (unused), `SMOKE_AUTH_TOKEN`, `FACTORY_TOKEN`, `TAVILY_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+- **Repo secrets:** `GEMINI_API_KEY` (dedicated Google Cloud project `gen-lang-client-0040576374`), `FACTORY_APP_ID`, `FACTORY_APP_PRIVATE_KEY`, `HONEYCOMB_API_KEY`, `HONEYCOMB_QUERY_KEY` (read-only Management API key `<KEY_ID>:<KEY_SECRET>` for Honeycomb MCP; update before enabling), `SMOKE_AUTH_TOKEN`, `FACTORY_TOKEN`, `TAVILY_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
 - **Repo variables:** `FACTORY_URL`, `TARGET_BASE_URL`.
 - **Worker:** secret `ALERT_WEBHOOK_URL` points at Discord; the target webhook (id 704460903) is registered for `issues, pull_request, check_suite, workflow_run, code_scanning_alert, dependabot_alert`. `pull_request_review` was added on 2026-11-12 for the approval trigger.
 - **Target:** has the label set, squash-only merges and a `main` ruleset.
@@ -186,7 +187,7 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 - **Approved lit PRs used to sit:** until 2026-11-12 nothing re-ran the reviewer after a human approval, so PR 126 stayed open with two approvals, green checks and a resolved thread while `bugs_first` kept the builder off 107 and 125. The control plane now maps approvals to a reviewer run; the hook still needs the event added (Do next).
 
 **Platform**
-- **Honeycomb reads:** stays `enabled: false` in the target profile. The Query Data API is Enterprise-only, so liveness and error polling can't work on the free plan; the verifier falls back to smoke checks and the incident responder emits nothing. Ingest works (EU region). To restore reads, port `scripts/honeycomb-query.sh` and `factory/tools/honeycomb.py` to the Honeycomb MCP server (all plans).
+- **Honeycomb reads:** `scripts/honeycomb-query.sh` and `factory/tools/honeycomb.py` are ported to Honeycomb's Streamable HTTP MCP server (`factory.config.json#honeycomb.mcp_url`, all plans) with `verifier` querying both `liveness` and post-deploy `errors`, `<untrusted source="honeycomb_query">` wrapping, `HONEYCOMB_CAP = 8`, and `hc[a-z](?:ik|lk|mk)_` secret guarding. Unproven live against `mcp.eu1.honeycomb.io/mcp` until the owner sets `HONEYCOMB_QUERY_KEY` (`<KEY_ID>:<KEY_SECRET>`), enables `honeycomb.enabled: true` in the target profile, and runs dry-run dispatches.
 - **Config mirroring:** the control plane mirrors agent limits in `wrangler.jsonc` and `src/config.ts`, and `scripts/check-config-sync.sh` catches drift. Its tick must stay under the free plan's 50 subrequests.
 - **Example profile secret rule:** it treats `FANTASY_(EMAIL|PASSWORD|SESSION_COOKIE)=value` as a leak; bare variable names are allowed.
 - **Multi-target** is out of scope; the config shape allows it later.
@@ -211,7 +212,7 @@ For developing this repo (not the factory's runtime agents, which stay Strands +
 
 The `factory-audit` skill (`.claude/skills/factory-audit/`) is the read-only daily check: `collect.sh --hours 24` gathers the window's runs, their `result.json` artifacts, `/status`, and the target's issue and PR movement into one report, and the skill verifies each item of `## Do next` against that evidence and lists the stalls the tick cannot see (an approved `lit` PR nobody merges, an in-progress issue with no run, a lost in-flight run). Added 2026-11-12.
 
-**Antigravity + Gemini:** `GEMINI.md` defines workspace rules, the Gemini 4 developer model lineup (main session on **Neon** / **Carbon** / **Argon**, read-only `research` and scoped `factory-implementer` subagents on **Hydrogen** (`flash`), with `pro` escalation for complex work), and verification commands; `.agents/skills/factory-orchestrate/` coordinates changes across those tiers; `.agents/skills/factory-audit/` provides the read-only daily audit workflow; `.agents/skills/honeycomb-investigate/` provides the read-only EU Honeycomb investigation runbook; `.agents/skills/verify-all/` runs the full local CI matrix and `.agents/` checks; `.agents/hooks.json` enforces owner-only and secret-safety guardrails at tool time; and `.agents/plugins/honeycomb-eu/` connects to the EU Honeycomb MCP server.
+**Antigravity + Gemini:** `GEMINI.md` defines workspace rules, the Gemini 4 developer model lineup (main session on **Neon** / **Carbon** / **Argon**, read-only `research` and scoped `factory-implementer` subagents on **Hydrogen** (`flash`), with `pro` escalation for complex work), and verification commands; `.agents/skills/factory-orchestrate/` coordinates changes across those tiers; `.agents/skills/factory-audit/` provides the read-only daily audit workflow; `.agents/skills/honeycomb-investigate/` provides the read-only EU Honeycomb investigation runbook; `.agents/skills/plan-issue/` reads GitHub issues and drafts implementation plans; `.agents/skills/verify-all/` runs the full local CI matrix and `.agents/` checks; `.agents/hooks.json` enforces owner-only and secret-safety guardrails at tool time; and `.agents/plugins/honeycomb-eu/` connects to the EU Honeycomb MCP server.
 
 ## How to work on it
 

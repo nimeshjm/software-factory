@@ -91,9 +91,10 @@ def test_context_kwargs_uses_offload():
 
 
 def test_output_guard_secrets_and_mentions():
-    for s in ["hcaik_abc", "ghs_abc", "ghp_abc", "github_pat_abc", "AIzaSyX",
-              "-----BEGIN RSA PRIVATE KEY-----"]:
+    for s in ["hcaik_abc", "hcxlk_abc", "hcamk_abc", "hcxmk_keyid123:secret_456",
+              "ghs_abc", "ghp_abc", "github_pat_abc", "AIzaSyX", "-----BEGIN RSA PRIVATE KEY-----"]:
         assert scan_text(f"x {s} y").blocked, s
+        assert s not in redact(f"key {s}") and "[REDACTED]" in redact(f"key {s}")
     r = scan_text("thanks @octocat and @org/team, mail a@b.com")
     assert not r.blocked and r.mentions_neutralised == 2
     assert f"@{ZWSP}octocat" in r.text and "a@b.com" in r.text

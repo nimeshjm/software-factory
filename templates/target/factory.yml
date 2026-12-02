@@ -94,11 +94,11 @@ deploy:
   workflow_name: "Deploy"
   branch: null              # null = the target default branch
 
-# Honeycomb detection for the verifier (liveness, new errors) and the incident-responder.
+# Honeycomb detection for the verifier (checks both liveness and post-deploy errors) and the incident-responder.
 honeycomb:
   enabled: false
-  dataset: null             # example: "my-service"
-  environment: null         # example: "production"
+  dataset: null             # required when enabled: true; example: "my-service"
+  environment: null         # required when enabled: true (MCP run_query requires environment_slug); example: "production"
   liveness:                 # "is the service alive?": at least min_events matching events in the window
     filters: []             # example: [{column: "faas.trigger", op: "exists"}]
     window_minutes: 120
