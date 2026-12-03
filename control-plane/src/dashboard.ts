@@ -87,6 +87,29 @@ const HUMAN_KINDS = new Set<BlockKind>([
   "author-not-trusted", "lit-pr", "needs-human-pr", "backpressure", "paid-blocked",
 ]);
 
+export interface BlockerRunMeta {
+  run_id: string;
+  agent: string;
+  status: string;
+  stop_reason: string | null;
+  finished_at: string | null;
+  url: string | null;
+  error: string | null;
+}
+
+export interface OpenPRSummary {
+  number: number;
+  title: string;
+  head_ref: string;
+  author: string;
+  labels: string[];
+  is_draft: boolean;
+  url: string;
+  linked_issue?: number;
+  priority?: number;
+  state: "needs-human" | "merge-blocked" | "awaiting-approval" | "revise-queued" | "in-review";
+}
+
 export interface Blocker {
   kind: BlockKind;
   /** `issue:N`, `pr:N`, `run:<id>` or `factory`. */
@@ -97,18 +120,24 @@ export interface Blocker {
   todo: string;
   /** What clears it: a command when one exists, otherwise a sentence. */
   action: string;
+  /** Pure runnable CLI command without prose, when one exists (for copy buttons). */
+  cmd?: string;
   url: string | null;
   needs_human: boolean;
   /** Raw run error text for `failed-run`; null when the run reported none. */
   detail?: string | null;
   /** Present when this blocker directly causes an active factory-wide gate (`bugs-first` or `backpressure`). */
   blocks_factory?: "bugs-first" | "backpressure";
-  /** Open issue number referenced by a PR blocker, when known. */
+  /** Open issue number referenced by a PR blocker or run, when known. */
   linked_issue?: number;
+  /** Open or referenced PR number for a run blocker, when known. */
+  linked_pr?: number;
   /** Priority number (1-8) from the issue or linked issue's `priority:N` label. */
   priority?: number;
   /** True when a `needs-human-pr` also carries `autonomy:lit` (still needs human approval after clearing `needs-human`). */
   also_lit?: boolean;
+  /** Underlying run metadata for `failed-run` / `overdue-run` cards so the UI can fold them into entity cards. */
+  run?: BlockerRunMeta;
 }
 
 export interface RunSummary {
@@ -151,6 +180,7 @@ export interface DashboardDoc {
     age_min: number; overdue: boolean; workflow_run_url: string | null;
   }[];
   blocked: Blocker[];
+  open_prs: OpenPRSummary[];
   next: {
     next_tick_at: string;
     queue: { agent: string; gate: string | null; items: QueueItem[] }[];
@@ -220,7 +250,13 @@ function toPRInfo(p: GhPR): PRInfo {
 
 function runIssue(r: RunRow): number | null {
   if (r.issue_number) return r.issue_number;
-  const m = /^issue:(\d+)$/.exec(r.subject);
+  const m = /^(?:issue|revise):(\d+)$/.exec(r.subject);
+  return m ? Number(m[1]) : null;
+}
+
+function runPr(r: RunRow): number | null {
+  if (r.pr_number) return r.pr_number;
+  const m = /^pr:(\d+)$/.exec(r.subject);
   return m ? Number(m[1]) : null;
 }
 
@@ -377,41 +413,93 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       .sort((a, b) => b.closed_at.localeCompare(a.closed_at)),
   };
 
+  const closedPrNums = new Set([
+    ...target.merged_prs.map((p) => p.number),
+    ...target.closed_prs.map((p) => p.number),
+  ]);
+  const closedIssueNums = new Set(target.closed_issues.map((i) => i.number));
+
   // ---- blocked
   const blocked: Blocker[] = [];
   const add = (b: Omit<Blocker, "needs_human" | "todo"> & { needs_human?: boolean; todo?: string }) =>
     blocked.push({ ...b, todo: b.todo ?? humanTodo(b.kind, b.subject), needs_human: b.needs_human ?? HUMAN_KINDS.has(b.kind) });
   if (input.paused) {
+    const resumeCmd = 'curl -X POST -H "Authorization: Bearer $FACTORY_TOKEN" $FACTORY_URL/admin/resume';
     add({
       kind: "paused", subject: "factory", title: "Control plane paused", reason: "The kill switch is on: ticks dispatch nothing and webhooks are skipped.",
-      action: 'curl -X POST -H "Authorization: Bearer $FACTORY_TOKEN" $FACTORY_URL/admin/resume', url: null,
+      action: resumeCmd, cmd: resumeCmd, url: null,
     });
   }
+  const inFlightById = new Map(inFlightRows.map((r) => [r.id, r]));
   for (const f of in_flight) {
     if (f.overdue) {
+      const raw = inFlightById.get(f.run_id);
+      const prNum = raw ? runPr(raw) : null;
+      const issueNum = raw ? runIssue(raw) : null;
       add({
         kind: "overdue-run", subject: `run:${f.run_id}`, title: `${f.agent} ${f.subject}`,
         reason: `Dispatched ${f.age_min} min ago and past its timeout without reporting; the next tick marks it lost and frees the agent.`,
         action: "Open the Actions run; if it is still running, wait; if it died, the issue it carried needs status:backlog again.",
         url: f.workflow_run_url,
+        ...(prNum !== null ? { linked_pr: prNum } : {}),
+        ...(issueNum !== null ? { linked_issue: issueNum } : {}),
+        run: {
+          run_id: f.run_id, agent: f.agent, status: f.status,
+          stop_reason: null, finished_at: null, url: f.workflow_run_url, error: null,
+        },
       });
     }
   }
   // Latest run per subject that ended badly, unless a later run on the same subject succeeded.
-  // A manual rerun carries subject manual:<id>, so runs are keyed by their issue or PR number when they have one.
-  const subjectKey = (r: RunRow) => (r.issue_number ? `issue:${r.issue_number}` : r.pr_number ? `pr:${r.pr_number}` : r.subject);
+  // A manual rerun carries subject manual:<id>, so runs are keyed by their issue, PR, or agent (for manual runs).
+  const subjectKey = (r: RunRow) => {
+    const issueNum = runIssue(r);
+    if (issueNum !== null) return `issue:${issueNum}`;
+    const prNum = runPr(r);
+    if (prNum !== null) return `pr:${prNum}`;
+    if (r.subject.startsWith("manual:")) return `manual:${r.agent}`;
+    return r.subject;
+  };
   const latestBySubject = new Map<string, RunRow>();
   for (const r of windowRuns) if (!latestBySubject.has(subjectKey(r))) latestBySubject.set(subjectKey(r), r);
   for (const r of latestBySubject.values()) {
     if (r.status === "failed" || r.status === "timeout" || r.status === "lost") {
+      const prNum = runPr(r);
+      const issueNum = runIssue(r);
+      if ((prNum !== null && closedPrNums.has(prNum)) || (issueNum !== null && closedIssueNums.has(issueNum))) continue;
+      const isIssueRun = issueNum !== null || ["builder", "bug-fixer", "triage"].includes(r.agent);
+      const isPrRun = !isIssueRun && (prNum !== null || r.agent === "reviewer");
+      const guardBlocked = Boolean(r.error && /blocked:|protected/.test(r.error));
+      const title = r.subject === "dependabot" && prNum !== null ? `${r.agent} pr:${prNum} (dependabot)` : `${r.agent} ${r.subject}`;
+      const todo = isIssueRun
+        ? humanTodo("failed-run", `run:${r.id}`)
+        : isPrRun
+          ? "Read the reviewer run log. Fix any guard or check issue on the PR, or approve/merge it by hand."
+          : "Read the run log to see why the run stopped.";
+      const action = guardBlocked
+        ? "A guard blocked it, so a retry fails the same way: fix the cause first (the blocked path or command is named above)."
+        : isIssueRun
+          ? "Read the run log. A guard stop (quota, latency, context, turns) repeats on retry; a transient GitHub error is cleared by relabelling the issue status:backlog."
+          : isPrRun
+            ? prNum !== null
+              ? `Read the run log, or re-run review manually: gh workflow run reviewer.yml -f pr=${prNum}`
+              : "Read the run log and re-run review if needed."
+            : "Read the run log and re-run manually if needed.";
+      const cmd = isPrRun && !guardBlocked && prNum !== null ? `gh workflow run reviewer.yml -f pr=${prNum}` : undefined;
       add({
-        kind: "failed-run", subject: `run:${r.id}`, title: `${r.agent} ${r.subject}`,
+        kind: "failed-run", subject: `run:${r.id}`, title,
         reason: failedRunReason(r, input.now, input.runs.map((x) => ({ agent: x.agent, subject: x.subject, dispatchedAt: x.dispatched_at, status: x.status }))),
-        action: r.error && /blocked:|protected/.test(r.error)
-          ? "A guard blocked it, so a retry fails the same way: fix the cause first (the blocked path or command is named above)."
-          : "Read the run log. A guard stop (quota, latency, context, turns) repeats on retry; a transient GitHub error is cleared by relabelling the issue status:backlog.",
+        todo,
+        action,
+        ...(cmd ? { cmd } : {}),
         url: r.workflow_run_url,
         detail: r.error ?? null,
+        ...(prNum !== null ? { linked_pr: prNum } : {}),
+        ...(issueNum !== null ? { linked_issue: issueNum } : {}),
+        run: {
+          run_id: r.id, agent: r.agent, status: r.status,
+          stop_reason: r.stop_reason ?? null, finished_at: r.finished_at ?? null, url: r.workflow_run_url, error: r.error ?? null,
+        },
       });
     }
   }
@@ -445,25 +533,28 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     const pri = issuePriority(i.labels);
     const priField = pri !== undefined ? { priority: pri } : {};
     if (i.labels.includes("status:in-progress") && !inFlightIssues.has(i.number)) {
+      const c = edit(i.number, "--remove-label status:in-progress --add-label status:backlog");
       add({
         kind: "stuck-in-progress", subject: `issue:${i.number}`, title: i.title,
         reason: "Labelled status:in-progress but no run is in flight on it: a run died without resetting the label, so no tick will pick it up.",
-        action: edit(i.number, "--remove-label status:in-progress --add-label status:backlog"), url, ...priField,
+        action: c, cmd: c, url, ...priField,
       });
     }
     if (i.labels.includes("status:in-review") && !openPRInfos.some((p) => prReferences(p, i.number))) {
+      const c = `${edit(i.number, "--remove-label status:in-review --add-label status:done")} && gh issue close ${i.number} -R ${targetRepo}`;
       add({
         kind: "orphan-in-review", subject: `issue:${i.number}`, title: i.title,
         reason: "Labelled status:in-review but no open PR references it: the PR merged or closed without the issue moving on.",
-        action: `If the PR merged: ${edit(i.number, "--remove-label status:in-review --add-label status:done")} && gh issue close ${i.number} -R ${targetRepo}; otherwise relabel status:backlog.`,
+        action: `If the PR merged: ${c}; otherwise relabel status:backlog.`, cmd: c,
         url, ...priField,
       });
     }
     if (i.labels.includes("status:plan-review") && !i.labels.includes("plan:approved")) {
+      const c = edit(i.number, "--add-label plan:approved");
       add({
         kind: "plan-review", subject: `issue:${i.number}`, title: i.title,
         reason: "The plan is posted and held for a human (risk:high or the plan asked for one). Nothing happens until it is approved.",
-        action: `Read the plan comment, then ${edit(i.number, "--add-label plan:approved")}`, url, ...priField,
+        action: `Read the plan comment, then ${c}`, cmd: c, url, ...priField,
       });
     }
   }
@@ -480,22 +571,25 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       const pri = issuePriority(c.issue.labels);
       const priField = pri !== undefined ? { priority: pri } : {};
       if (c.reason === "needs-human") {
+        const cmdStr = edit(n, "--remove-label needs-human");
         add({
           kind: "needs-human", subject: `issue:${n}`, title,
           reason: `In the ${agent} backlog but parked on a human (needs-human).`,
-          action: `When you have acted: ${edit(n, "--remove-label needs-human")}`, url, ...priField,
+          action: `When you have acted: ${cmdStr}`, cmd: cmdStr, url, ...priField,
         });
       } else if (c.reason === "awaiting-risk") {
+        const cmdStr = edit(n, "--add-label risk:low");
         add({
           kind: "awaiting-risk", subject: `issue:${n}`, title,
           reason: "Backlog feature with neither risk:low nor risk:high, so the builder cannot size the gate.",
-          action: edit(n, "--add-label risk:low") + "   # or risk:high to hold the plan for review", url, ...priField,
+          action: cmdStr + "   # or risk:high to hold the plan for review", cmd: cmdStr, url, ...priField,
         });
       } else if (c.reason === "author-not-trusted") {
+        const cmdStr = edit(n, "--add-label factory:accepted");
         add({
           kind: "author-not-trusted", subject: `issue:${n}`, title,
           reason: "Filed by someone who is not a collaborator and not accepted by a human.",
-          action: edit(n, "--add-label factory:accepted"), url, ...priField,
+          action: cmdStr, cmd: cmdStr, url, ...priField,
         });
       } else if (c.reason?.startsWith("blocked-by:")) {
         add({
@@ -504,16 +598,18 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
           action: "Nothing to do unless the dependency is wrong in the issue body.", url, ...priField,
         });
       } else if (c.reason?.startsWith("retry-after:")) {
+        const cmdStr = `gh workflow run ${agent}.yml -f issue=${n}`;
         add({
           kind: "backoff", subject: `issue:${n}`, title,
           reason: `Its last run failed; the tick retries at ${c.reason.slice("retry-after:".length)} (1 failure: 60 min, 2: 180 min, 3 in 24 h: stop).`,
-          action: `Nothing to do unless you want it now: gh workflow run ${agent}.yml -f issue=${n}`, url, ...priField,
+          action: `Nothing to do unless you want it now: ${cmdStr}`, cmd: cmdStr, url, ...priField,
         });
       } else if (c.reason?.startsWith("failure-cap:")) {
+        const cmdStr = `gh workflow run ${agent}.yml -f issue=${n}`;
         add({
           kind: "failure-cap", subject: `issue:${n}`, title,
           reason: `3 or more failed runs in 24 h; the tick stops retrying until ${c.reason.slice("failure-cap:".length)}. Read the failed runs' stop_reason first.`,
-          action: `gh workflow run ${agent}.yml -f issue=${n}`, url, ...priField,
+          action: cmdStr, cmd: cmdStr, url, ...priField,
         });
       }
     }
@@ -529,14 +625,16 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     };
     if (p.labels.includes("needs-human")) {
       const alsoLit = p.labels.includes("autonomy:lit");
+      const cmdStr = alsoLit
+        ? `gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human && gh pr review ${p.number} -R ${targetRepo} --approve`
+        : `gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human`;
       add({
         kind: "needs-human-pr", subject: `pr:${p.number}`, title: p.title,
         reason: p.labels.includes("revise:attempted")
           ? "revise attempted; a human must take over (see the factory comments on the PR)"
           : "The pipeline could not handle this PR (needs-human); the reviewer skips it.",
-        action: alsoLit
-          ? `Fix it by hand, then gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human && gh pr review ${p.number} -R ${targetRepo} --approve`
-          : `Fix it by hand, then gh pr edit ${p.number} -R ${targetRepo} --remove-label needs-human`,
+        action: `Fix it by hand, then ${cmdStr}`,
+        cmd: cmdStr,
         ...(alsoLit
           ? {
               also_lit: true,
@@ -547,18 +645,20 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       });
     } else if (p.labels.includes("merge:blocked")) {
       const bl = input.mergeBlockers?.[p.number];
+      const cmdStr = `gh pr merge ${p.number} -R ${targetRepo} --squash`;
       add({
         kind: "merge-blocked", subject: `pr:${p.number}`, title: p.title,
         reason: bl?.length
           ? `Approved, but the merge rules block it: ${bl.join("; ")}.`
           : "Approved, but the merge rules block it (see the factory comment on the PR).",
-        action: `Fix the blockers, or merge it by hand if you accept them: gh pr merge ${p.number} -R ${targetRepo} --squash`, url, ...prMeta,
+        action: `Fix the blockers, or merge it by hand if you accept them: ${cmdStr}`, cmd: cmdStr, url, ...prMeta,
       });
     } else if (p.labels.includes("autonomy:lit")) {
+      const cmdStr = `gh pr review ${p.number} -R ${targetRepo} --approve`;
       add({
         kind: "lit-pr", subject: `pr:${p.number}`, title: p.title,
         reason: `Lit PR (${isDependabot(p.author) ? "dependency bump outside dark paths" : p.headRef}): it merges only after a human APPROVED review with green checks and no open threads.`,
-        action: `Review it; an approval dispatches the reviewer, which merges it: gh pr review ${p.number} -R ${targetRepo} --approve`, url, ...prMeta,
+        action: `Review it; an approval dispatches the reviewer, which merges it: ${cmdStr}`, cmd: cmdStr, url, ...prMeta,
       });
     }
   }
@@ -615,13 +715,16 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
           todo: `The builder is waiting on urgent bugs that need you first: ${summary}. Clear them, or label a bug needs-human to park it.`,
           reason: "Bugs first: the builder waits for features while an urgent bug is open, and every urgent bug currently needs a human.",
           action: urgentBlockers[0].action,
+          ...(urgentBlockers[0].cmd ? { cmd: urgentBlockers[0].cmd } : {}),
           url: urgentBlockers[0].url ?? issueUrl(targetRepo, urgent[0].number),
         });
       } else {
+        const cmdStr = edit(urgent[0].number, "--add-label needs-human");
         add({
           kind: "bugs-first", subject: "factory", title: `Open bug${urgent.length > 1 ? "s" : ""} ${urgent.map((b) => `#${b.number}`).join(", ")} at priority 1 or 2`,
           reason: "Bugs first: the builder waits for features while an urgent bug is open and not parked on a human.",
-          action: "Let the bug-fixer finish, or park the bug: " + edit(urgent[0].number, "--add-label needs-human"),
+          action: "Let the bug-fixer finish, or park the bug: " + cmdStr,
+          cmd: cmdStr,
           url: issueUrl(targetRepo, urgent[0].number),
         });
       }
@@ -642,10 +745,11 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     });
   }
   if (costs.today.blocked) {
+    const resumeCmd = 'curl -X POST -H "Authorization: Bearer $FACTORY_TOKEN" $FACTORY_URL/admin/resume';
     add({
       kind: "paid-blocked", subject: "factory", title: `Paid Gemini key blocked for ${utcMonth(now)}`,
       reason: "A run hit the prepay balance or the monthly spend cap. Runs continue on the free key only, and stop when its daily quota runs out.",
-      action: 'curl -X POST -H "Authorization: Bearer $FACTORY_TOKEN" $FACTORY_URL/admin/resume', url: null,
+      action: resumeCmd, cmd: resumeCmd, url: null,
     });
   }
   if (costs.today.exhausted) {
@@ -718,6 +822,39 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     last_tick = null;
   }
 
+  const prState = (p: GhPR): OpenPRSummary["state"] => {
+    if (p.labels.includes("needs-human")) return "needs-human";
+    if (p.labels.includes("merge:blocked")) return "merge-blocked";
+    if (p.labels.includes("revise:requested") && !p.labels.includes("revise:attempted")) return "revise-queued";
+    if (p.labels.includes("autonomy:lit")) return "awaiting-approval";
+    return "in-review";
+  };
+  const prStateRank: Record<OpenPRSummary["state"], number> = {
+    "needs-human": 0,
+    "merge-blocked": 1,
+    "awaiting-approval": 2,
+    "revise-queued": 3,
+    "in-review": 4,
+  };
+  const open_prs: OpenPRSummary[] = prs
+    .map((p) => {
+      const linked = linkedOpenIssue(p);
+      const linkedPri = linked ? issuePriority(linked.labels) : undefined;
+      return {
+        number: p.number,
+        title: p.title,
+        head_ref: p.headRef,
+        author: p.author,
+        labels: p.labels,
+        is_draft: p.isDraft,
+        url: p.htmlUrl ?? prUrl(targetRepo, p.number),
+        ...(linked ? { linked_issue: linked.number } : {}),
+        ...(linkedPri !== undefined ? { priority: linkedPri } : {}),
+        state: prState(p),
+      };
+    })
+    .sort((a, b) => prStateRank[a.state] - prStateRank[b.state] || (a.priority ?? 9) - (b.priority ?? 9) || a.number - b.number);
+
   return {
     generated_at: now.toISOString(),
     window_hours: input.windowHours,
@@ -727,6 +864,7 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     today: { model_calls: q.usedToday, reserved: q.reservedInFlight, quota: input.dailyQuota, remaining, resets_at: resets.toISOString() },
     in_flight,
     blocked,
+    open_prs,
     next: { next_tick_at: nextTickAt(now).toISOString(), queue, scheduled, last_tick },
     happened: { runs, counts, calls_by_day, target },
     costs,

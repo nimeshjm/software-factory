@@ -466,11 +466,15 @@ describe("html (flow UI): refresh, theme, panels and left-to-right stages", () =
       }),
     );
     const out = dashboardHtml(d);
+    const sys = out.indexOf('aria-label="System and background runs"');
     const s3 = out.indexOf("3. Review &amp; Merge");
     const s4 = out.indexOf("4. Shipped (48 h)");
+    expect(sys).toBeGreaterThan(0);
+    expect(sys).toBeLessThan(s3);
+    expect(out.slice(sys, s3)).toContain("security-triage 2026-11-11");
+    expect(out.slice(sys, s3)).toContain("incident-responder");
     expect(out.slice(s3, s4)).toContain("reviewer pr:55");
-    expect(out.slice(s4)).toContain("security-triage 2026-11-11");
-    expect(out.slice(s4)).toContain("incident-responder");
+    expect(out.slice(s4)).not.toContain("security-triage 2026-11-11");
   });
 
   it("collapses bulk author-not-trusted items (>2) inside details, and keeps <=2 uncollapsed above blocked-by", () => {
@@ -648,5 +652,160 @@ describe("costs", () => {
     expect(html).toContain("$0.12");
     expect(html).toContain(">paid<");
     expect(dashboardHtml(buildDashboard(input()))).toContain("no paid key");
+  });
+});
+
+describe("entity folding, open PRs, run attribution & copyable commands", () => {
+  it("drops failed-run blockers for closed/merged PRs and closed issues", () => {
+    const d = buildDashboard(
+      input({
+        runs: [
+          run({ id: "dep-142", agent: "reviewer", subject: "dependabot", pr_number: 142, status: "failed", error: "post-step failed", dispatched_at: "2026-11-12T10:00:00Z", finished_at: "2026-11-12T10:01:00Z" }),
+          run({ id: "iss-147", agent: "bug-fixer", subject: "issue:147", issue_number: 147, status: "failed", dispatched_at: "2026-11-12T10:00:00Z", finished_at: "2026-11-12T10:02:00Z" }),
+        ],
+        updatedSince: [
+          issue(142, [], { isPullRequest: true, state: "closed", closedAt: "2026-11-12T11:00:00Z", author: "dependabot[bot]" }),
+          issue(147, ["status:done"], { state: "closed", closedAt: "2026-11-12T11:00:00Z" }),
+        ],
+      }),
+    );
+    expect(d.blocked).toEqual([]);
+  });
+
+  it("supersedes earlier manual failures per agent when a later manual run succeeds, and collapses repeated manual failures", () => {
+    const cleared = buildDashboard(
+      input({
+        runs: [
+          run({ id: "m1", agent: "incident-responder", subject: "manual:gh-1-1", trigger: "manual", status: "timeout", dispatched_at: "2026-11-12T10:00:00Z", finished_at: "2026-11-12T10:01:00Z" }),
+          run({ id: "m2", agent: "incident-responder", subject: "manual:gh-2-1", trigger: "manual", status: "timeout", dispatched_at: "2026-11-12T10:15:00Z", finished_at: "2026-11-12T10:16:00Z" }),
+          run({ id: "m3", agent: "incident-responder", subject: "manual:gh-3-1", trigger: "manual", status: "success", dispatched_at: "2026-11-12T10:30:00Z", finished_at: "2026-11-12T10:31:00Z" }),
+        ],
+      }),
+    );
+    expect(cleared.blocked).toEqual([]);
+
+    const stillFailed = buildDashboard(
+      input({
+        runs: [
+          run({ id: "m1", agent: "incident-responder", subject: "manual:gh-1-1", trigger: "manual", status: "timeout", dispatched_at: "2026-11-12T10:00:00Z", finished_at: "2026-11-12T10:01:00Z" }),
+          run({ id: "m2", agent: "incident-responder", subject: "manual:gh-2-1", trigger: "manual", status: "timeout", dispatched_at: "2026-11-12T10:15:00Z", finished_at: "2026-11-12T10:16:00Z" }),
+        ],
+      }),
+    );
+    expect(stillFailed.blocked).toHaveLength(1);
+    expect(stillFailed.blocked[0].subject).toBe("run:m2");
+    expect(stillFailed.blocked[0].todo).not.toContain("status:backlog");
+  });
+
+  it("attributes dependabot PR failures with linked_pr and PR-specific copy/cmd", () => {
+    const d = buildDashboard(
+      input({
+        openPRs: [pr(140, "dependabot/npm_and_yarn/vitest", { author: "dependabot[bot]", labels: ["autonomy:lit"] })],
+        runs: [
+          run({ id: "dep-140", agent: "reviewer", subject: "dependabot", pr_number: 140, status: "failed", error: "post-step failed", dispatched_at: "2026-11-12T10:00:00Z", finished_at: "2026-11-12T10:01:00Z" }),
+        ],
+      }),
+    );
+    const fr = d.blocked.find((b) => b.kind === "failed-run")!;
+    expect(fr.title).toBe("reviewer pr:140 (dependabot)");
+    expect(fr.linked_pr).toBe(140);
+    expect(fr.todo).not.toContain("status:backlog");
+    expect(fr.cmd).toBe("gh workflow run reviewer.yml -f pr=140");
+  });
+
+  it("folds PR blockers, in-flight runs and failed-run into one Review & Merge card and deduplicates Needs you", () => {
+    const failedDoc = buildDashboard(
+      input({
+        openPRs: [
+          pr(140, "dependabot/npm_and_yarn/vitest", { title: "Bump vitest", author: "dependabot[bot]", labels: ["needs-human"] }),
+        ],
+        runs: [
+          run({ id: "rev-fail", agent: "reviewer", subject: "pr:140", pr_number: 140, status: "timeout", stop_reason: "timeout", dispatched_at: "2026-11-12T12:00:00Z", finished_at: "2026-11-12T12:01:00Z", workflow_run_url: "https://gh/run/140-fail" }),
+        ],
+      }),
+    );
+    const failHtml = dashboardHtml(failedDoc);
+    const s3 = failHtml.indexOf("3. Review &amp; Merge");
+    const s4 = failHtml.indexOf("4. Shipped (48 h)");
+    const failCol = failHtml.slice(s3, s4);
+    expect(failCol).toContain('3. Review &amp; Merge <span class="count">(1)</span>');
+    expect((failCol.match(/class="card /g) ?? [])).toHaveLength(1);
+    expect(failCol).toContain("pr:140");
+    expect(failCol).toContain("https://gh/run/140-fail");
+    // Needs you tile counts PR #140 once, not once per blocker (needs-human-pr + failed-run)
+    expect(failHtml).toContain('<div class="label">Needs you</div><div class="value">1</div>');
+
+    const liveDoc = buildDashboard(
+      input({
+        openPRs: [
+          pr(140, "dependabot/npm_and_yarn/vitest", { title: "Bump vitest", author: "dependabot[bot]", labels: ["needs-human"] }),
+        ],
+        runs: [
+          run({ id: "rev-live", agent: "reviewer", subject: "pr:140", pr_number: 140, status: "started", dispatched_at: "2026-11-12T13:35:00Z", workflow_run_url: "https://gh/run/140-live" }),
+        ],
+      }),
+    );
+    const liveHtml = dashboardHtml(liveDoc);
+    const liveCol = liveHtml.slice(liveHtml.indexOf("3. Review &amp; Merge"), liveHtml.indexOf("4. Shipped (48 h)"));
+    expect((liveCol.match(/class="card /g) ?? [])).toHaveLength(1);
+    expect(liveCol).toContain('data-active="1"');
+    expect(liveCol).toContain("https://gh/run/140-live");
+  });
+
+  it("shows all open PRs in Review & Merge (including dark in-review and revise-queued PRs)", () => {
+    const d = buildDashboard(
+      input({
+        openPRs: [
+          pr(150, "feat/10-dark", { title: "Dark PR", isDraft: true }),
+          pr(151, "fix/11-revise", { title: "Revise PR", labels: ["revise:requested"] }),
+        ],
+      }),
+    );
+    expect(d.open_prs.map((p) => [p.number, p.state])).toEqual([[151, "revise-queued"], [150, "in-review"]]);
+    const html = dashboardHtml(d);
+    const s3 = html.indexOf("3. Review &amp; Merge");
+    const s4 = html.indexOf("4. Shipped (48 h)");
+    const reviewCol = html.slice(s3, s4);
+    expect(reviewCol).toContain('3. Review &amp; Merge <span class="count">(2)</span>');
+    expect(reviewCol).toContain("pr:150");
+    expect(reviewCol).toContain("in-review");
+    expect(reviewCol).toContain("draft");
+    expect(reviewCol).toContain("pr:151");
+    expect(reviewCol).toContain("revise-queued");
+  });
+
+  it("folds Plan & Build issue blocker with failed-run and in-flight run into one card", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [issue(50, ["feature", "status:in-progress", "risk:low"])],
+        runs: [
+          run({ id: "b-fail", agent: "builder", subject: "issue:50", issue_number: 50, status: "failed", error: "apply: no commits ahead of main; blocked: edit_file: x is protected by the target profile", dispatched_at: "2026-11-12T11:00:00Z", finished_at: "2026-11-12T11:05:00Z", workflow_run_url: "https://gh/run/50" }),
+        ],
+      }),
+    );
+    const html = dashboardHtml(d);
+    const s2 = html.indexOf("2. Plan &amp; Build");
+    const s3 = html.indexOf("3. Review &amp; Merge");
+    const buildCol = html.slice(s2, s3);
+    expect(buildCol).toContain('2. Plan &amp; Build <span class="count">(1)</span>');
+    expect((buildCol.match(/class="card /g) ?? [])).toHaveLength(1);
+    expect(buildCol).toContain("stuck-in-progress");
+    expect(buildCol).toContain("https://gh/run/50");
+    expect(buildCol).toContain('<details class="run-detail">');
+  });
+
+  it("exposes pure copyable cmd bars and flow filter controls", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [issue(35, ["feature", "status:plan-review", "risk:high"])],
+      }),
+    );
+    const plan = d.blocked.find((b) => b.kind === "plan-review")!;
+    expect(plan.cmd).toBe(`gh issue edit 35 -R ${REPO} --add-label plan:approved`);
+    const html = dashboardHtml(d);
+    expect(html).toContain('id="flow-ctl"');
+    expect(html).toContain('data-f="you"');
+    expect(html).toContain('data-attn="you"');
+    expect(html).toContain(`data-copy="gh issue edit 35 -R ${REPO} --add-label plan:approved"`);
   });
 });
