@@ -10,7 +10,11 @@
 # is swapped for revise:attempted + needs-human (kept as is on stop_reason model_overloaded, retried after the
 # failure backoff, and on billing_blocked, which pauses the
 # factory instead) and the failure comment goes on the PR.
-# Env: RUN_ID, ISSUE, AGENT, GH_TOKEN (the apply token), RUN_URL (optional), PR (optional, revise only).
+# When all harness phases succeeded and apply failed (out/step-error.txt or APPLY_OUTCOME=failure), salvage falls
+# back to phase="apply" (stop_reason="apply_failed") using out/step-error.txt: no git backup is pushed; on an issue
+# it resets status:in-progress to status:backlog and comments, and on a revise apply (PR set) it leaves PR labels
+# as apply_revise set them and comments on the PR.
+# Env: RUN_ID, ISSUE, AGENT, GH_TOKEN (the apply token), RUN_URL (optional), PR (optional, revise only), APPLY_OUTCOME (optional).
 set -euo pipefail
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -21,6 +25,7 @@ AGENT="${AGENT:?AGENT required}"
 : "${GH_TOKEN:?GH_TOKEN required}"
 RUN_URL="${RUN_URL:-}"
 PR="${PR:-}"
+APPLY_OUTCOME="${APPLY_OUTCOME:-}"
 TRAILER="Co-Authored-By: software-factory <factory@users.noreply.github.com>"
 
 salvage() {
@@ -29,10 +34,22 @@ salvage() {
     f="$OUT_DIR/phases/$p/result.json"
     if [ -f "$f" ] && [ "$(jq -r '.success == true' "$f")" != "true" ]; then phase=$p; break; fi
   done
-  if [ -z "$phase" ]; then log "salvage: no failed phase"; return 0; fi
-  f="$OUT_DIR/phases/$phase/result.json"
-  stop_reason="$(jq -r '.stop_reason // "unknown"' "$f")"
-  error="$(jq -r '.error // ""' "$f" | tr '\n' ' ' | head -c 300 | sed 's/[[:space:]]*$//')"
+  if [ -n "$phase" ]; then
+    f="$OUT_DIR/phases/$phase/result.json"
+    stop_reason="$(jq -r '.stop_reason // "unknown"' "$f")"
+    error="$(jq -r '.error // ""' "$f" | tr '\n' ' ' | head -c 300 | sed 's/[[:space:]]*$//')"
+  elif [ -s "$OUT_DIR/step-error.txt" ] || [ "$APPLY_OUTCOME" = "failure" ]; then
+    phase="apply"
+    stop_reason="apply_failed"
+    if [ -s "$OUT_DIR/step-error.txt" ]; then
+      error="$(tr '\n' ' ' <"$OUT_DIR/step-error.txt" | head -c 300 | sed 's/[[:space:]]*$//')"
+    else
+      error="apply-proposal.sh failed (see run log)"
+    fi
+  else
+    log "salvage: no failed phase"
+    return 0
+  fi
 
   local head=""
   if [ "$phase" = "implement" ]; then
@@ -57,6 +74,10 @@ salvage() {
         || warn "salvage: PR label swap failed (ignored)"
       action='Labels swapped: revise:requested removed, revise:attempted and needs-human added.'
     fi
+  elif [ "$phase" = "apply" ] && [ -n "$PR" ]; then
+    # apply_revise owns the PR label invariant; leave labels as they were and comment on the PR.
+    target=$PR kind=pr
+    action='Labels left as they were.'
   elif gh issue view "$ISSUE" --repo "$TARGET_REPO" --json labels --jq '.labels[].name' | grep -qx 'status:in-progress'; then
     edit_labels issue "$ISSUE" "status:backlog" "status:in-progress" \
       || warn "salvage: label reset failed (ignored)"
@@ -71,7 +92,7 @@ salvage() {
     printf 'The factory run %s failed in %s (%s): %s.\n\n' "$RUN_ID" "$phase" "$stop_reason" "$error"
     # shellcheck disable=SC2016
     if [ -n "$branch" ]; then printf 'Work saved on `%s`.\n\n' "$branch"; fi
-    if [ "$kind" = pr ]; then printf 'No work was pushed to the PR branch.\n\n'; fi
+    if [ "$phase" = "revise" ] && [ "$kind" = pr ]; then printf 'No work was pushed to the PR branch.\n\n'; fi
     # shellcheck disable=SC2016
     if [ "$kind" = pr ] && [ -n "$branch" ]; then
       printf 'The backup is `%s` plus the unfinished revise; to keep it: `git push origin %s:%s`.\n\n' "$head" "$branch" "$head"

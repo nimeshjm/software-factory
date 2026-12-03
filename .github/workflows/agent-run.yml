@@ -291,6 +291,7 @@ jobs:
           repositories: ${{ steps.cfg.outputs.repo }}
 
       - name: Apply proposal
+        id: apply
         if: ${{ !cancelled() && inputs.dry_run != 'true' }}
         env:
           GH_TOKEN: ${{ steps.app2.outputs.token }}
@@ -301,7 +302,7 @@ jobs:
         run: scripts/apply-proposal.sh "$AGENT" --auto
 
       - name: Salvage failed run
-        if: ${{ !cancelled() && inputs.dry_run != 'true' && steps.harness.outcome == 'failure' && (inputs.agent == 'builder' || inputs.agent == 'bug-fixer') && inputs.issue != '' }}
+        if: ${{ !cancelled() && inputs.dry_run != 'true' && (steps.harness.outcome == 'failure' || steps.apply.outcome == 'failure') && (inputs.agent == 'builder' || inputs.agent == 'bug-fixer') && inputs.issue != '' }}
         env:
           GH_TOKEN: ${{ steps.app2.outputs.token }}
           RUN_ID: ${{ steps.ids.outputs.run_id }}
@@ -309,6 +310,7 @@ jobs:
           PR: ${{ inputs.pr }}
           AGENT: ${{ inputs.agent }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
         run: scripts/salvage-run.sh
 
       - name: Upload artifacts

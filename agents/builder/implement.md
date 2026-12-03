@@ -109,8 +109,9 @@ spans.
 ## Output: `BuildProposal`
 - Spike: the research phase already fetched the sources and recorded per-criterion evidence in the
   `research.md` artifact in the task context; write `findings_md` from it. Do not re-fetch a URL research
-  recorded, and do not call `retrieve_context` to re-read research fetches. Call `fetch_url` only for a
-  criterion research marked not fetched, failed, or "not determined: response clipped". Make no edits and no commits, and do not call
+  recorded, and do not call `retrieve_context` to re-read research fetches. Call `fetch_url` for any
+  criterion where research omitted an HTTP status or marked it not fetched, failed, or "not determined: response clipped"
+  (never assume HTTP 200 or invent key paths from `web_search` snippets). Make no edits and no commits, and do not call
   `edit_file`, `git_commit` or `run_checks` (there is nothing to commit or check). Return
   `files: []` and `findings_md` with one section per acceptance criterion (the heading quotes the
   criterion), answered from a fetch (research's or yours) of the endpoint or page that criterion names (if
@@ -126,8 +127,9 @@ spans.
   knowledge; findings with no successful fetch are rejected by the pipeline. The pipeline checks every
   "HTTP status" you write against the fetches actually made (the URL written in the same section must have
   the same scheme/host/path and the same status) and appends its own evidence list of every fetch and
-  search, so write the exact URL you fetched in each section and state only statuses `fetch_url`
-  returned. Use the league/endpoint identifiers that appear in the repo code, search results or an earlier
+  search, so never write an "HTTP status" line for a URL that neither research nor you called `fetch_url` on
+  (the pipeline rejects the whole run) — write the exact URL fetched in each section and state only statuses
+  `fetch_url` returned, or `"not fetched: <reason>"` with no status. Use the league/endpoint identifiers that appear in the repo code, search results or an earlier
   fetch (e.g. a finished match's event id from a scoreboard); do not guess slugs or ids. A source that needs a key you do not hold is
   reported as "requires a key, not checked". Never quote secrets or key-like strings (the output guard
   blocks them). `branch` (the current pipeline branch), `title`, `body` are still required and

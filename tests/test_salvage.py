@@ -225,3 +225,64 @@ def test_overloaded_revise_keeps_the_pr_labels(tmp_path, env):
     assert not any(c.startswith("pr edit") for c in calls)
     body = (tmp_path / "comment.md").read_text()
     assert "failed in revise (model_overloaded)" in body and "retries this revise after the failure backoff" in body
+
+
+def _all_phases_ok(tmp_path):
+    for name in ("research", "plan", "implement"):
+        phase(tmp_path, name, success=True, stop_reason="end_turn")
+
+
+def test_apply_failure_resets_label_comments_and_touches_no_git(tmp_path, env):
+    _all_phases_ok(tmp_path)
+    (tmp_path / "out" / "step-error.txt").write_text("spike findings claim unfetched sources: ping @alice\n")
+    (tmp_path / "work" / "b.txt").write_text("wip\n")
+    p, calls = salvage(tmp_path, env)
+    assert p.returncode == 0, p.stderr
+    assert backups(tmp_path) == []
+    assert not (tmp_path / "out" / "salvage.txt").exists()
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=tmp_path / "work",
+                            capture_output=True, text=True).stdout
+    assert "b.txt" in status
+    assert any("issue edit 125" in c and "--add-label status:backlog" in c
+               and "--remove-label status:in-progress" in c for c in calls)
+    body = (tmp_path / "comment.md").read_text()
+    assert body.startswith("<!-- factory:failure -->")
+    assert "failed in apply (apply_failed): spike findings claim unfetched sources: ping @\u200balice." in body
+    assert "Label reset to status:backlog" in body
+    assert "Work saved" not in body
+
+
+def test_apply_failure_without_step_error_uses_fallback_message(tmp_path, env):
+    _all_phases_ok(tmp_path)
+    p, calls = salvage(tmp_path, env, APPLY_OUTCOME="failure")
+    assert p.returncode == 0, p.stderr
+    assert any("issue edit 125" in c and "--add-label status:backlog" in c
+               and "--remove-label status:in-progress" in c for c in calls)
+    body = (tmp_path / "comment.md").read_text()
+    assert "failed in apply (apply_failed): apply-proposal.sh failed (see run log)." in body
+
+
+def test_apply_failure_on_revise_comments_on_pr_without_touching_labels(tmp_path, env):
+    renv = _revise_env(tmp_path, env)
+    phase(tmp_path, "revise", success=True, stop_reason="end_turn")
+    (tmp_path / "out" / "step-error.txt").write_text("revise diff rejected by the guard\n")
+    (tmp_path / "work" / "b.txt").write_text("half done\n")
+    p, calls = salvage(tmp_path, renv)
+    assert p.returncode == 0, p.stderr
+    assert backups(tmp_path) == []
+    assert not any(c.startswith("issue ") for c in calls)
+    assert not any(c.startswith("pr edit") for c in calls)
+    assert any(c.startswith("pr comment 7") for c in calls)
+    body = (tmp_path / "comment.md").read_text()
+    assert "failed in apply (apply_failed): revise diff rejected by the guard." in body
+    assert "Labels left as they were." in body
+    assert "No work was pushed to the PR branch." not in body
+
+
+def test_no_failed_phase_and_no_apply_failure_is_noop(tmp_path, env):
+    _all_phases_ok(tmp_path)
+    p, calls = salvage(tmp_path, env)
+    assert p.returncode == 0, p.stderr
+    assert "salvage: no failed phase" in p.stderr
+    assert calls == []
+    assert backups(tmp_path) == []
