@@ -1,0 +1,41 @@
+{
+  "dataset": "software-factory",
+  "name": "Model retries per day",
+  "description": "Shows: Failed model requests per UTC day by retry reason (overload_wait, server_error, stall = Gemini overload; throttled_wait, throttled, daily_quota = rate/quota pressure). Use the agent board filter to scope.\nWhy it matters: Separates provider overload from our own rate pressure so timeouts and model_overloaded failures are diagnosed cleanly.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "factory.model_retry"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.retry.reason"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true,
+    "charts": [
+      {
+        "chart_index": 0,
+        "chart_type": "stacked"
+      }
+    ]
+  },
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 50,
+    "width": 6,
+    "height": 4
+  }
+}

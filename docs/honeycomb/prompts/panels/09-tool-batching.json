@@ -1,0 +1,51 @@
+{
+  "dataset": "software-factory",
+  "name": "Tool calls per model call",
+  "description": "Shows: Tool calls (SUM is_tool_call), model calls (SUM is_chat) and tool share (AVG is_tool_call) per agent and phase over 7 days.\nWhy it matters: AVG(is_tool_call) > 0.50 (tool calls above model calls) means reads are batched into one turn; 0.50 means one tool call per turn, resending the whole prompt each time.",
+  "query": {
+    "calculations": [
+      {
+        "op": "SUM",
+        "column": "is_tool_call"
+      },
+      {
+        "op": "SUM",
+        "column": "is_chat"
+      },
+      {
+        "op": "AVG",
+        "column": "is_tool_call"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "in",
+        "value": [
+          "chat",
+          "factory.tool_call"
+        ]
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent",
+      "factory.phase"
+    ],
+    "orders": [
+      {
+        "op": "SUM",
+        "column": "is_tool_call",
+        "order": "descending"
+      }
+    ],
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 21,
+    "width": 6,
+    "height": 4
+  }
+}

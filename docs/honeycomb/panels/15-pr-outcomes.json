@@ -1,0 +1,44 @@
+{
+  "dataset": "factory",
+  "name": "PR outcomes",
+  "description": "Shows: Factory PRs closed in the last 30 days by outcome, autonomy, agent and needs_human, with median open_s. Reads pr.closed.\nWhy it matters: Makes wasted builds (closed_unmerged), autonomous merges (dark) and human-gated waits (needs_human / lit) visible.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      },
+      {
+        "op": "P50",
+        "column": "open_s"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "pr.closed"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "outcome",
+      "autonomy",
+      "agent",
+      "needs_human"
+    ],
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ],
+    "time_range": 2592000
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 29,
+    "width": 6,
+    "height": 4
+  }
+}

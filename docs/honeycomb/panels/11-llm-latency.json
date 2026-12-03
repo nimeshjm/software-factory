@@ -1,0 +1,55 @@
+{
+  "dataset": "software-factory",
+  "name": "LLM latency, TTFT and shadow cost",
+  "description": "Shows: Per-call latency (P50/P95 duration_ms), median time-to-first-token (ms), and Honeycomb-estimated catalog cost (USD, including free-tier calls) on chat spans by agent and phase over 7 days.\nWhy it matters: Pinpoints slow thinking/model phases causing timeouts and shows what the factory would cost without Gemini's free tier.",
+  "query": {
+    "calculations": [
+      {
+        "op": "P50",
+        "column": "duration_ms"
+      },
+      {
+        "op": "P95",
+        "column": "duration_ms"
+      },
+      {
+        "op": "P50",
+        "column": "gen_ai.server.time_to_first_token"
+      },
+      {
+        "op": "SUM",
+        "column": "io.honeycomb.gen_ai.cost.estimated_total_cost"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "chat"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent",
+      "factory.phase"
+    ],
+    "orders": [
+      {
+        "op": "P95",
+        "column": "duration_ms",
+        "order": "descending"
+      }
+    ],
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 20,
+    "width": 6,
+    "height": 4
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "dataset": "software-factory",
+  "name": "Model reliability",
+  "description": "Shows: Model calls (SUM is_chat), retries (SUM is_retry) and retry share (AVG is_retry) per model over 7 days. Reads chat spans and factory.model_retry events via model_d.\nWhy it matters: A model with high retries per call is slow and unreliable; this is the evidence for demoting it in factory.config.json.",
+  "query": {
+    "calculations": [
+      {
+        "op": "SUM",
+        "column": "is_chat"
+      },
+      {
+        "op": "SUM",
+        "column": "is_retry"
+      },
+      {
+        "op": "AVG",
+        "column": "is_retry"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "in",
+        "value": [
+          "chat",
+          "factory.model_retry"
+        ]
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "model_d"
+    ],
+    "orders": [
+      {
+        "op": "SUM",
+        "column": "is_retry",
+        "order": "descending"
+      }
+    ],
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 46,
+    "width": 6,
+    "height": 4
+  }
+}

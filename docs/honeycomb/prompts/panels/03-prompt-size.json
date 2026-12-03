@@ -1,0 +1,45 @@
+{
+  "dataset": "software-factory",
+  "name": "Input tokens per model call",
+  "description": "Shows: Median and largest input tokens per model call (chat spans) per UTC day, by agent and phase. The first call of a phase is the fixed prompt; later calls add every tool result kept so far.\nWhy it matters: Input size drives cost, latency and the risk of hitting token limits. Context trimming and on-demand context files should pull both lines down; a rising line means context is bloating again.",
+  "query": {
+    "calculations": [
+      {
+        "op": "P50",
+        "column": "gen_ai.usage.input_tokens"
+      },
+      {
+        "op": "MAX",
+        "column": "gen_ai.usage.input_tokens"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "chat"
+      },
+      {
+        "column": "gen_ai.usage.input_tokens",
+        "op": "exists"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent",
+      "factory.phase"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true
+  },
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 5,
+    "width": 6,
+    "height": 4
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "dataset": "factory",
+  "name": "PR acceptance",
+  "description": "Shows: Factory PRs closed in the last 30 days: merge rate (AVG pr_merged), first-pass merge rate (AVG pr_first_pass), median open duration (open_s) and count, per agent. Reads pr.closed.\nWhy it matters: Quality and cycle-time measure of factory output: how much ships, how often on the first try, and how long PRs stay open waiting on review or humans.",
+  "query": {
+    "calculations": [
+      {
+        "op": "AVG",
+        "column": "pr_merged"
+      },
+      {
+        "op": "AVG",
+        "column": "pr_first_pass"
+      },
+      {
+        "op": "P50",
+        "column": "open_s"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "pr.closed"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent"
+    ],
+    "time_range": 2592000
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 29,
+    "width": 6,
+    "height": 4
+  }
+}

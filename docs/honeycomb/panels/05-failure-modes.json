@@ -1,0 +1,54 @@
+{
+  "dataset": "factory",
+  "name": "Failure modes",
+  "description": "Shows: Non-success live runs grouped by agent, phase and stop_reason over 7 days (excludes dry_run). Reads run.finished.\nWhy it matters: Surfaces recurring failure causes (timeout, model_overloaded, limit_turns, reused_review failure) at a glance before drilling into individual runs.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "status",
+        "op": "in",
+        "value": [
+          "failed",
+          "timeout",
+          "lost",
+          "denied"
+        ]
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent_d",
+      "phase",
+      "stop_reason"
+    ],
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ],
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 10,
+    "width": 5,
+    "height": 5
+  }
+}

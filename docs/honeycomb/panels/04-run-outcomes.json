@@ -1,0 +1,52 @@
+{
+  "dataset": "factory",
+  "name": "Run outcomes per day",
+  "description": "Shows: Live model-backed runs finished per UTC day by agent and status (excludes dry_run and reused_review no-ops). Reads run.finished.\nWhy it matters: Shows real work throughput and its trend without unchanged-head review cache hits drowning out builder and bug-fixer runs.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      },
+      {
+        "column": "stop_reason",
+        "op": "!=",
+        "value": "reused_review"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent_d",
+      "status"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true,
+    "charts": [
+      {
+        "chart_index": 0,
+        "chart_type": "stacked"
+      }
+    ]
+  },
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 6,
+    "width": 12,
+    "height": 4
+  }
+}

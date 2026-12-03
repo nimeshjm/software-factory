@@ -1,0 +1,10 @@
+{
+  "type": "text",
+  "content": "**Factory operations** (live runs; `dry_run` & `reused_review` no-ops excluded where noted) · [Control plane dashboard](https://factory-control-plane.nimeshjm.workers.dev/dashboard) · Token & prompt efficiency: [factory-prompts](https://ui.eu1.honeycomb.io/nimeshjm-personal/environments/software-factory/board/di-zkaisjBYm) · Triage guide: [Runbook at bottom](#runbook)",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 0,
+    "width": 12,
+    "height": 1
+  }
+}

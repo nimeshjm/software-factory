@@ -1,0 +1,62 @@
+[
+  {
+    "dataset": "factory",
+    "name": "Daily paid spend approaching cap",
+    "description": "Alerts when live run paid_cost_usd over the last 24h reaches $0.40 (80% of the $0.50 daily paid cap).",
+    "frequency": 21600,
+    "query": {
+      "calculations": [
+        {
+          "op": "SUM",
+          "column": "paid_cost_usd"
+        }
+      ],
+      "filters": [
+        {
+          "column": "name",
+          "op": "=",
+          "value": "run.finished"
+        },
+        {
+          "column": "dry_run",
+          "op": "!=",
+          "value": true
+        }
+      ],
+      "filter_combination": "AND",
+      "time_range": 86400
+    },
+    "threshold": {
+      "op": ">=",
+      "value": 0.4
+    },
+    "alert_type": "on_change"
+  },
+  {
+    "dataset": "factory",
+    "name": "Control plane tick errors",
+    "description": "Alerts when any tick.error event is recorded in the last hour.",
+    "frequency": 900,
+    "query": {
+      "calculations": [
+        {
+          "op": "COUNT"
+        }
+      ],
+      "filters": [
+        {
+          "column": "name",
+          "op": "=",
+          "value": "tick.error"
+        }
+      ],
+      "filter_combination": "AND",
+      "time_range": 3600
+    },
+    "threshold": {
+      "op": ">=",
+      "value": 1
+    },
+    "alert_type": "on_change"
+  }
+]

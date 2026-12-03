@@ -1,0 +1,17 @@
+{
+  "name": "factory-prompts",
+  "description": "Token, prompt, cache and tool-context efficiency across harness runs. Built from docs/honeycomb/prompts/ by scripts/honeycomb-board.sh.",
+  "type": "flexible",
+  "layout_generation": "manual",
+  "preset_filters": [
+    {
+      "column": "agent_d",
+      "alias": "agent"
+    },
+    {
+      "column": "dry_run",
+      "alias": "dry_run"
+    }
+  ],
+  "id": "di-zkaisjBYm"
+}

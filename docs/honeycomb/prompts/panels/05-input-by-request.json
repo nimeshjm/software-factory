@@ -1,0 +1,56 @@
+{
+  "dataset": "software-factory",
+  "name": "Input tokens by request number",
+  "description": "Shows: Average estimated prompt size (factory.prompt.total_tokens) and history part by request number within each agent and phase, over 7 days.\nWhy it matters: Separating phases keeps research, plan, implement and revise curves distinct: flat means fixed prompt dominates, steep means history growth does.",
+  "query": {
+    "calculations": [
+      {
+        "op": "AVG",
+        "column": "factory.prompt.total_tokens"
+      },
+      {
+        "op": "AVG",
+        "column": "factory.prompt.history_tokens"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "factory.prompt"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent",
+      "factory.phase",
+      "factory.prompt.request"
+    ],
+    "orders": [
+      {
+        "column": "factory.agent",
+        "order": "ascending"
+      },
+      {
+        "column": "factory.phase",
+        "order": "ascending"
+      },
+      {
+        "column": "factory.prompt.request",
+        "order": "ascending"
+      }
+    ],
+    "limit": 200,
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 13,
+    "width": 6,
+    "height": 4
+  }
+}

@@ -9,7 +9,7 @@ Query EU Honeycomb read-only through the `honeycomb-eu` MCP server (`https://mcp
 
 - **Team:** `nimeshjm-personal`
 - **Environment:** `software-factory`
-- **Board-as-code:** `docs/honeycomb/` (`board.json`, `derived_columns.json`, `panels/*.json`)
+- **Board-as-code:** `docs/honeycomb/` (`factory` ops board: `board.json`, `panels/*.json`; `factory-prompts` token/prompt board: `prompts/board.json`, `prompts/panels/*.json`; `derived_columns.json`; `triggers.json`)
 
 ## Datasets (non-joinable)
 
@@ -24,17 +24,23 @@ Queries cannot join across the two datasets; correlate a run across them by matc
      - `pr_merged` — `0` when `outcome = "closed_unmerged"`, else `1`.
      - `pr_first_pass` — `1` when `outcome = "merged_first_pass"`, else `0`.
      - `reason_d` — `tick.decision` `reason` without per-issue detail, falling back to `kind`.
+     - `event_ts` — `EVENT_TIMESTAMP()` (epoch seconds, for newest-first failure ordering).
 
 2. **`software-factory`** — Harness OTLP traces and span events (`meta.annotation_type = span_event`):
    - Spans: `invoke_agent`, `execute_event_loop_cycle`, `chat`, `execute_tool`.
-   - Span events: `factory.tool_call`, `factory.model_switch`, `factory.model_retry`, `factory.prompt`, `factory.task_section`, `tool_guard.blocked`, `<guard>.event`.
-   - Derived column: `model_d` (`factory.model_id` for `factory.model_retry`, else `gen_ai.request.model`).
+   - Span events: `factory.tool_call`, `factory.model_switch`, `factory.model_retry`, `factory.prompt`, `factory.task_section`, `tool_guard.blocked`, `<guard>.event`, `exception`.
+   - Derived columns:
+     - `model_d` (`factory.model_id` for `factory.model_retry`, else `gen_ai.request.model`).
+     - `agent_d` (`$factory.agent`), `dry_run` (`$factory.dry_run`) — cross-dataset board preset filters.
+     - `is_chat`, `is_retry`, `is_tool_call` (`1`/`0` indicators for single-row ratio tables).
+     - `cache_hit_ratio` — `DIV(COALESCE($gen_ai.usage.cache_read.input_tokens, 0), $gen_ai.usage.input_tokens)`.
+     - `task_section_d` — normalizes `Pull request #N` / `Issue #N` to `Pull request` / `Issue`.
    - **Important:** `factory.model_id` on spans is the run's primary model and is wrong after a fallback switch — always group spans by `model_d` or `gen_ai.request.model`, not `factory.model_id`.
 
 ## Investigation recipes
 
 - **Failing runs & stop reasons** (`factory`):
-  Filter `name = run.finished` AND `status in ["failed", "timeout", "lost", "denied"]`; break down by `run_id, agent_d, subject, phase, stop_reason, error, workflow_run_url` (`COUNT`). Check `AVG(run_ok)` by `agent_d` for success rate and `calls_ratio` for cap exhaustion (`1.0`). Trace a specific run in `software-factory` using `gen_ai.conversation.id = "<run_id>"`.
+  Filter `name = run.finished` AND `dry_run != true` AND `status in ["failed", "timeout", "lost", "denied"]`; break down by `run_id, agent_d, subject, phase, stop_reason, error, workflow_run_url` (`MAX(event_ts)`). For live `AVG(run_ok)` or `Review verdicts` without unchanged-head Dependabot cache hits, also filter `stop_reason != reused_review`. Check `calls_ratio` for cap exhaustion (`1.0`). Trace a specific run in `software-factory` using `gen_ai.conversation.id = "<run_id>"`.
 
 - **Model retries, switches & 503 overload waits** (`software-factory`):
   - Retries: filter `name = factory.model_retry`, break down by `factory.agent, factory.retry.reason, model_d` (`COUNT`). Reasons `overload_wait`, `server_error`, `stall` point to Gemini provider overload; `throttled_wait`, `throttled`, `daily_quota` indicate rate/quota pressure.

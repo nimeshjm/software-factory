@@ -1,0 +1,56 @@
+{
+  "dataset": "factory",
+  "name": "Quota burn",
+  "description": "Shows: Model calls reported by finished live runs per UTC day, stacked by status; the red line is the daily quota of 400 (excludes dry_run). Reads run.finished.\nWhy it matters: Model calls are the factory's scarcest resource. Shows how much of the daily budget went to successful work versus failures; hitting the line stops all agents for the day.",
+  "query": {
+    "calculations": [
+      {
+        "op": "SUM",
+        "column": "model_calls"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "status"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true,
+    "charts": [
+      {
+        "chart_index": 0,
+        "chart_type": "stacked",
+        "thresholds": [
+          {
+            "value": 400,
+            "color": "red",
+            "operation": "gt",
+            "line_style": "solid",
+            "label": "daily quota 400"
+          }
+        ]
+      }
+    ]
+  },
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 16,
+    "width": 6,
+    "height": 4
+  }
+}

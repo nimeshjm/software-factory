@@ -1,0 +1,59 @@
+{
+  "dataset": "factory",
+  "name": "Retry loops",
+  "description": "Shows: Live subjects (issues/PRs) with more than one failed, timeout or lost run in the last 24 hours, per agent (excludes dry_run). Reads run.finished.\nWhy it matters: An issue that fails repeatedly burns quota on the same dead end and blocks the backlog behind it. Each row is a candidate to label needs-human and fix.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "status",
+        "op": "in",
+        "value": [
+          "failed",
+          "timeout",
+          "lost"
+        ]
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "subject",
+      "agent_d"
+    ],
+    "havings": [
+      {
+        "calculate_op": "COUNT",
+        "op": ">",
+        "value": 1
+      }
+    ],
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ],
+    "time_range": 86400
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 4,
+    "y_coordinate": 2,
+    "width": 8,
+    "height": 4
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "dataset": "software-factory",
+  "name": "Largest sections of the fixed prompt",
+  "description": "Shows: Average estimated tokens per section of system and task prompts via task_section_d (collapses Pull request #N and Issue #N into Pull request / Issue), over 7 days. A #2 suffix marks a duplicate block.\nWhy it matters: Names the exact prompt sections that cost the most without per-PR heading fragmentation.",
+  "query": {
+    "calculations": [
+      {
+        "op": "AVG",
+        "column": "factory.task.section_tokens"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "factory.task_section"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent",
+      "factory.phase",
+      "factory.task.part",
+      "task_section_d"
+    ],
+    "orders": [
+      {
+        "op": "AVG",
+        "column": "factory.task.section_tokens",
+        "order": "descending"
+      }
+    ],
+    "limit": 60,
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 13,
+    "width": 6,
+    "height": 4
+  }
+}

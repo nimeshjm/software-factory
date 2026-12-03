@@ -1,0 +1,54 @@
+{
+  "dataset": "factory",
+  "name": "Run time and queue time",
+  "description": "Shows: Daily P50 and P95 of duration_s (started to finished) and P95 of queue_s (dispatched to started) per agent for live model-backed runs (excludes dry_run and reused_review). Reads run.finished.\nWhy it matters: How long an issue waits and takes to finish. Rising run time points to bloated context or slow models; rising queue time to runner limits.",
+  "query": {
+    "calculations": [
+      {
+        "op": "P50",
+        "column": "duration_s"
+      },
+      {
+        "op": "P95",
+        "column": "duration_s"
+      },
+      {
+        "op": "P95",
+        "column": "queue_s"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      },
+      {
+        "column": "stop_reason",
+        "op": "!=",
+        "value": "reused_review"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent_d"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true
+  },
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 20,
+    "width": 6,
+    "height": 4
+  }
+}

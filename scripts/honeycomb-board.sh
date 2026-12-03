@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# honeycomb-board.sh [--dry-run]: apply docs/honeycomb/ (derived columns, queries, annotations, board) to Honeycomb.
+# honeycomb-board.sh [--dry-run] [--triggers]: apply docs/honeycomb/ (derived columns, queries, annotations, boards, and optional triggers) to Honeycomb.
 # Owner-run. Needs HONEYCOMB_CONFIG_KEY (a configuration key); --dry-run needs none and makes no request.
 set -euo pipefail
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 DRY=false
-case "${1:-}" in
-  "") ;;
-  --dry-run) DRY=true ;;
-  *) die "usage: honeycomb-board.sh [--dry-run]" ;;
-esac
+APPLY_TRIGGERS=false
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY=true ;;
+    --triggers) APPLY_TRIGGERS=true ;;
+    *) die "usage: honeycomb-board.sh [--dry-run] [--triggers]" ;;
+  esac
+  shift
+done
 
 DIR="${HONEYCOMB_BOARD_DIR:-$FACTORY_ROOT/docs/honeycomb}"
 API_BASE="$(jq -r '.honeycomb.api_base' "$CONFIG")"
@@ -42,9 +46,33 @@ hc() {
   esac
 }
 
-# Validation first, no writes: columns and derived columns per dataset, the board (by id, or by name).
+# Discover boards ($DIR and any $DIR/*/board.json).
+BOARD_DIRS=()
+if [ -f "$DIR/board.json" ]; then
+  BOARD_DIRS+=("$DIR")
+fi
+for bj in "$DIR"/*/board.json; do
+  [ -f "$bj" ] || continue
+  BOARD_DIRS+=("$(dirname "$bj")")
+done
+[ "${#BOARD_DIRS[@]}" -gt 0 ] || die "no board.json found under $DIR"
+
+# Validation first, no writes: columns and derived columns per dataset, all boards (by id, or by name), and triggers if enabled.
 # --dry-run makes no request, so every column counts as present and every list as empty.
-DATASETS="$( { echo factory; jq -r '.[].dataset' "$DIR/derived_columns.json"; jq -r '.dataset // empty' "$DIR"/panels/*.json; } | sort -u)"
+DATASETS="$({
+  echo factory
+  jq -r '.[].dataset' "$DIR/derived_columns.json"
+  for bdir in "${BOARD_DIRS[@]}"; do
+    for pf in "$bdir"/panels/*.json; do
+      [ -f "$pf" ] || continue
+      jq -r '.dataset // empty' "$pf"
+    done
+  done
+  if [ "$APPLY_TRIGGERS" = true ] && [ -f "$DIR/triggers.json" ]; then
+    jq -r '.[].dataset' "$DIR/triggers.json"
+  fi
+} | sort -u)"
+
 # list_of PATH: the response array, or [] on 404 and in --dry-run.
 list_of() {
   local resp rc=0
@@ -57,6 +85,7 @@ for ds in $DATASETS; do
   printf -v "COLS_$v" '%s' "$(list_of "/1/columns/$ds" | jq -c '[.[].key_name]')"
   printf -v "DERIVED_$v" '%s' "$(list_of "/1/derived_columns/$ds" | jq -c '.')"
 done
+
 # missing DATASET REFS_JSON: prints the refs that are neither a column of the dataset nor an alias applied this run.
 APPLIED='[]' # ["dataset:alias", ...]
 missing() {
@@ -101,21 +130,40 @@ for ((i = 0; i < n; i++)); do
   DC_ENTRIES+=("$entry"); DC_IDS+=("$eid"); DC_ACTIONS+=("$action")
 done
 
-# Board: by id (must exist) or by name (at most one).
-board_id="$(jq -r '.id // empty' "$DIR/board.json")"
-board_name="$(jq -r '.name' "$DIR/board.json")"
-if [ -n "$board_id" ]; then
-  rc=0
-  ALLOW_404=1 hc GET "/1/boards/$board_id" >/dev/null || rc=$?
-  if [ "$rc" -eq 44 ]; then die "board $board_id not found; set id to null in board.json to create it"; fi
-  if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-else
-  found="$(list_of /1/boards | jq -c --arg n "$board_name" '[.[] | select(.name == $n) | .id]')"
-  case "$(jq 'length' <<<"$found")" in
-    0) ;;
-    1) board_id="$(jq -r '.[0]' <<<"$found")"; log "reusing existing board $board_id named $board_name" ;;
-    *) die "several boards are named $board_name ($(jq -r 'join(", ")' <<<"$found")); delete the extras or set id in board.json" ;;
-  esac
+# Boards: by id (must exist) or by name (at most one). Validate all boards before any write.
+BOARD_IDS=()
+BOARDS_CACHE=""
+for i in "${!BOARD_DIRS[@]}"; do
+  bdir="${BOARD_DIRS[$i]}"
+  bid="$(jq -r '.id // empty' "$bdir/board.json")"
+  bname="$(jq -r '.name' "$bdir/board.json")"
+  if [ -n "$bid" ]; then
+    rc=0
+    ALLOW_404=1 hc GET "/1/boards/$bid" >/dev/null || rc=$?
+    if [ "$rc" -eq 44 ]; then die "board $bid not found; set id to null in $bdir/board.json to create it"; fi
+    if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+  else
+    if [ -z "$BOARDS_CACHE" ]; then
+      BOARDS_CACHE="$(list_of /1/boards)"
+    fi
+    found="$(jq -c --arg n "$bname" '[.[] | select(.name == $n) | .id]' <<<"$BOARDS_CACHE")"
+    case "$(jq 'length' <<<"$found")" in
+      0) ;;
+      1) bid="$(jq -r '.[0]' <<<"$found")"; log "reusing existing board $bid named $bname" ;;
+      *) die "several boards are named $bname ($(jq -r 'join(", ")' <<<"$found")); delete the extras or set id in $bdir/board.json" ;;
+    esac
+  fi
+  BOARD_IDS+=("$bid")
+done
+
+# Triggers pre-fetch (opt-in only).
+TRIGGER_DATASETS=""
+if [ "$APPLY_TRIGGERS" = true ] && [ -f "$DIR/triggers.json" ]; then
+  TRIGGER_DATASETS="$(jq -r '.[].dataset' "$DIR/triggers.json" | sort -u)"
+  for ds in $TRIGGER_DATASETS; do
+    v="${ds//-/_}"
+    printf -v "TRIGGERS_$v" '%s' "$(list_of "/1/triggers/$ds" | jq -c '.')"
+  done
 fi
 
 # Derived columns: writes.
@@ -125,85 +173,147 @@ for i in "${!DC_ENTRIES[@]}"; do
   case "${DC_ACTIONS[$i]}" in
     create) hc POST "/1/derived_columns/$ds" "$col" >/dev/null ;;
     update) hc PUT "/1/derived_columns/$ds/${DC_IDS[$i]}" "$col" >/dev/null ;;
-    *) log "derived column $(jq -r '.alias' <<<"$col") unchanged" ;;
+    *) log "derived column $(jq -r '.alias' <<<"$col") ($ds) unchanged" ;;
   esac
 done
 
-# Queries and annotations: always fresh (queries are immutable), one per applicable panel.
-panels='[]'
+# Queries, annotations and boards: always fresh queries/annotations per applicable panel across each board.
+all_panel_names='[]'
 new_annotations='[]'
-panel_names='[]'
 query_datasets=""
-total=0
-applied=0
-for f in "$DIR"/panels/*.json; do
-  base="$(basename "$f" .json)"
-  panel="$(jq -c . "$f")"
-  if [ "$(jq -r '.type // "query"' <<<"$panel")" = "text" ]; then
-    # Text panels are always on the board: no dataset, query, annotation or column check.
-    panels="$(jq -c --argjson p "$panel" '. + [{type: "text", text_panel: {content: $p.content}, position: $p.position}]' <<<"$panels")"
+for i in "${!BOARD_DIRS[@]}"; do
+  bdir="${BOARD_DIRS[$i]}"
+  board_id="${BOARD_IDS[$i]}"
+  board_name="$(jq -r '.name' "$bdir/board.json")"
+  panels='[]'
+  total=0
+  applied=0
+  board_datasets=""
+  board_skipped=()
+  for f in "$bdir"/panels/*.json; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f" .json)"
+    panel="$(jq -c . "$f")"
+    if [ "$(jq -r '.type // "query"' <<<"$panel")" = "text" ]; then
+      # Text panels are always on the board: no dataset, query, annotation or column check.
+      panels="$(jq -c --argjson p "$panel" '. + [{type: "text", text_panel: {content: $p.content}, position: $p.position}]' <<<"$panels")"
+      continue
+    fi
+    total=$((total + 1))
+    ds="$(jq -r '.dataset' <<<"$panel")"
+    all_panel_names="$(jq -c --argjson p "$panel" '. + [$p.name]' <<<"$all_panel_names")"
+    refs="$(jq -c '[.query | (.calculations[]?.column?, .filters[]?.column?, .breakdowns[]?, .orders[]?.column?, .havings[]?.column?) | select(. != null)] | unique' <<<"$panel")"
+    miss="$(missing "$ds" "$refs" | paste -sd, -)"
+    if [ -n "$miss" ]; then
+      warn "skipping panel $base ($ds): missing columns $miss"
+      board_skipped+=("$base")
+      continue
+    fi
+    applied=$((applied + 1))
+    query_datasets="$(printf '%s\n%s\n' "$query_datasets" "$ds" | sort -u | sed '/^$/d')"
+    board_datasets="$(printf '%s\n%s\n' "$board_datasets" "$ds" | sort -u | sed '/^$/d')"
+    qid="<query:$board_name/$base>"
+    aid="<annotation:$board_name/$base>"
+    q="$(hc POST "/1/queries/$ds" "$(jq -c .query <<<"$panel")")"
+    if [ "$DRY" != true ]; then qid="$(jq -er '.id' <<<"$q")"; fi
+    a="$(hc POST "/1/query_annotations/$ds" "$(jq -nc --arg q "$qid" --argjson p "$panel" \
+      '{name: $p.name, description: $p.description, query_id: $q}')")"
+    if [ "$DRY" != true ]; then aid="$(jq -er '.id' <<<"$a")"; fi
+    new_annotations="$(jq -c --arg a "$aid" '. + [$a]' <<<"$new_annotations")"
+    panels="$(jq -c --arg q "$qid" --arg a "$aid" --argjson p "$panel" \
+      '. + [{type: "query",
+             query_panel: ({query_id: $q, query_annotation_id: $a, query_style: $p.query_style}
+                           + ($p.visualization_settings | if . then {visualization_settings: .} else {} end)),
+             position: $p.position}]' <<<"$panels")"
+  done
+  log "applied $applied of $total panels for $board_name${board_skipped[*]:+; skipped: ${board_skipped[*]}}"
+  if [ "$applied" -eq 0 ]; then
+    warn "no panel on $board_name is applicable yet (no events with the needed columns); board not touched"
     continue
   fi
-  total=$((total + 1))
-  ds="$(jq -r '.dataset' <<<"$panel")"
-  panel_names="$(jq -c --argjson p "$panel" '. + [$p.name]' <<<"$panel_names")"
-  query_datasets="$(printf '%s\n%s\n' "$query_datasets" "$ds" | sort -u | sed '/^$/d')"
-  refs="$(jq -c '[.query | (.calculations[]?.column?, .filters[]?.column?, .breakdowns[]?, .orders[]?.column?, .havings[]?.column?) | select(. != null)] | unique' <<<"$panel")"
-  miss="$(missing "$ds" "$refs" | paste -sd, -)"
-  if [ -n "$miss" ]; then
-    warn "skipping panel $base ($ds): missing columns $miss"
-    SKIPPED+=("$base")
-    continue
+
+  # preset_filters: keep columns present in at least one dataset applied on this board.
+  presets="$(jq -c '.preset_filters // []' "$bdir/board.json")"
+  if [ "$DRY" != true ]; then
+    kept_presets='[]'
+    dropped_presets=()
+    pn="$(jq 'length' <<<"$presets")"
+    for ((pi = 0; pi < pn; pi++)); do
+      pobj="$(jq -c ".[$pi]" <<<"$presets")"
+      pcol="$(jq -r '.column' <<<"$pobj")"
+      ok=false
+      for bds in $board_datasets; do
+        if [ -z "$(missing "$bds" "$(jq -nc --arg c "$pcol" '[$c]')")" ]; then
+          ok=true
+          break
+        fi
+      done
+      if [ "$ok" = true ]; then
+        kept_presets="$(jq -c --argjson o "$pobj" '. + [$o]' <<<"$kept_presets")"
+      else
+        dropped_presets+=("$pcol")
+      fi
+    done
+    if [ "${#dropped_presets[@]}" -gt 0 ]; then
+      warn "dropping preset filters on missing columns for $board_name: ${dropped_presets[*]}"
+    fi
+    presets="$kept_presets"
   fi
-  applied=$((applied + 1))
-  qid="<query:$base>"
-  aid="<annotation:$base>"
-  q="$(hc POST "/1/queries/$ds" "$(jq -c .query <<<"$panel")")"
-  if [ "$DRY" != true ]; then qid="$(jq -er '.id' <<<"$q")"; fi
-  a="$(hc POST "/1/query_annotations/$ds" "$(jq -nc --arg q "$qid" --argjson p "$panel" \
-    '{name: $p.name, description: $p.description, query_id: $q}')")"
-  if [ "$DRY" != true ]; then aid="$(jq -er '.id' <<<"$a")"; fi
-  new_annotations="$(jq -c --arg a "$aid" '. + [$a]' <<<"$new_annotations")"
-  panels="$(jq -c --arg q "$qid" --arg a "$aid" --argjson p "$panel" \
-    '. + [{type: "query",
-           query_panel: ({query_id: $q, query_annotation_id: $a, query_style: $p.query_style}
-                         + ($p.visualization_settings | if . then {visualization_settings: .} else {} end)),
-           position: $p.position}]' <<<"$panels")"
+
+  # Board: PUT when it exists (by id or by name), else create; write a new or found id back.
+  body="$(jq -c --argjson panels "$panels" --argjson presets "$presets" \
+    '{name, description, type, layout_generation, preset_filters: $presets, panels: $panels}' "$bdir/board.json")"
+  if [ -z "$board_id" ]; then
+    resp="$(hc POST /1/boards "$body")"
+    if [ "$DRY" != true ]; then board_id="$(jq -er '.id' <<<"$resp")"; fi
+  else
+    resp="$(hc PUT "/1/boards/$board_id" "$(jq -c --arg id "$board_id" '. + {id: $id}' <<<"$body")")"
+  fi
+  if [ "$DRY" != true ] && [ "$board_id" != "$(jq -r '.id // empty' "$bdir/board.json")" ]; then
+    tmp="$(mktemp)"
+    jq --arg id "$board_id" '.id = $id' "$bdir/board.json" >"$tmp" && mv "$tmp" "$bdir/board.json"
+    log "board id $board_id written to $bdir/board.json"
+  fi
+  if [ "$DRY" != true ]; then
+    jq -r --arg n "$board_name" '"board (" + $n + "): " + (.links.board_url // "<no board_url in response>")' <<<"$resp"
+  fi
 done
-log "applied $applied of $total panels${SKIPPED[*]:+; skipped: ${SKIPPED[*]}}"
-if [ "$applied" -eq 0 ]; then
-  warn "no panel is applicable yet (no events with the needed columns); board not touched"
-  exit 0
-fi
 
-# preset_filters: only columns that exist in factory (or were applied as derived columns).
-presets="$(jq -c '.preset_filters' "$DIR/board.json")"
-miss_presets="$(missing factory "$(jq -c '[.[].column]' <<<"$presets")" | paste -sd, -)"
-if [ -n "$miss_presets" ]; then
-  warn "dropping preset filters on missing columns: $miss_presets"
-  presets="$(jq -c --arg m "$miss_presets" '($m | split(",")) as $x | map(select(.column as $c | $x | index($c) | not))' <<<"$presets")"
-fi
-
-# Board: PUT when it exists (by id or by name), else create; write a new or found id back.
-body="$(jq -c --argjson panels "$panels" --argjson presets "$presets" \
-  '{name, description, type, layout_generation, preset_filters: $presets, panels: $panels}' "$DIR/board.json")"
-if [ -z "$board_id" ]; then
-  resp="$(hc POST /1/boards "$body")"
-  if [ "$DRY" != true ]; then board_id="$(jq -er '.id' <<<"$resp")"; fi
-else
-  resp="$(hc PUT "/1/boards/$board_id" "$(jq -c --arg id "$board_id" '. + {id: $id}' <<<"$body")")"
-fi
-if [ "$DRY" != true ] && [ "$board_id" != "$(jq -r '.id // empty' "$DIR/board.json")" ]; then
-  tmp="$(mktemp)"
-  jq --arg id "$board_id" '.id = $id' "$DIR/board.json" >"$tmp" && mv "$tmp" "$DIR/board.json"
-  log "board id $board_id written to $DIR/board.json"
-fi
-
-# Annotation cleanup: ours (by panel name) and not on the board just written.
+# Annotation cleanup: ours (by any managed panel name) and not among annotations created this run.
 for ds in $query_datasets; do
   while IFS= read -r aid; do
     hc DELETE "/1/query_annotations/$ds/$aid" >/dev/null
-  done < <(list_of "/1/query_annotations/$ds" | jq -r --argjson names "$panel_names" --argjson new "$new_annotations" \
+  done < <(list_of "/1/query_annotations/$ds" | jq -r --argjson names "$all_panel_names" --argjson new "$new_annotations" \
     '.[] | select((.name as $n | $names | index($n)) and (.id as $i | $new | index($i) | not)) | .id')
 done
-if [ "$DRY" != true ]; then jq -r '"board: " + (.links.board_url // "<no board_url in response>")' <<<"$resp"; else log "dry run: no requests made"; fi
+
+# Opt-in triggers (--triggers): upsert by name; disabled unless HONEYCOMB_RECIPIENT_ID is provided.
+if [ "$APPLY_TRIGGERS" = true ] && [ -f "$DIR/triggers.json" ]; then
+  rid="${HONEYCOMB_RECIPIENT_ID:-}"
+  tn="$(jq 'length' "$DIR/triggers.json")"
+  for ((i = 0; i < tn; i++)); do
+    tentry="$(jq -c ".[$i]" "$DIR/triggers.json")"
+    ds="$(jq -r '.dataset' <<<"$tentry")"
+    tname="$(jq -r '.name' <<<"$tentry")"
+    refs="$(jq -c '[.query | (.calculations[]?.column?, .filters[]?.column?, .breakdowns[]?, .orders[]?.column?, .havings[]?.column?) | select(. != null)] | unique' <<<"$tentry")"
+    miss="$(missing "$ds" "$refs" | paste -sd, -)"
+    if [ -n "$miss" ]; then
+      warn "skipping trigger $tname ($ds): missing columns $miss"
+      continue
+    fi
+    if [ -n "$rid" ]; then
+      payload="$(jq -c --arg r "$rid" 'del(.dataset) + {recipients: [{id: $r}], disabled: false}' <<<"$tentry")"
+    else
+      payload="$(jq -c 'del(.dataset) + {recipients: [], disabled: true}' <<<"$tentry")"
+    fi
+    v="${ds//-/_}"; trigvar="TRIGGERS_$v"
+    tid="$(jq -r --arg n "$tname" 'map(select(.name == $n)) | first | .id // empty' <<<"${!trigvar}")"
+    if [ -n "$tid" ]; then
+      hc PUT "/1/triggers/$ds/$tid" "$payload" >/dev/null
+    else
+      hc POST "/1/triggers/$ds" "$payload" >/dev/null
+    fi
+  done
+fi
+
+if [ "$DRY" = true ]; then log "dry run: no requests made"; fi

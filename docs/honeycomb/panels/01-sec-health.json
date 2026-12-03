@@ -1,0 +1,10 @@
+{
+  "type": "text",
+  "content": "## Health & triage",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 1,
+    "width": 12,
+    "height": 1
+  }
+}

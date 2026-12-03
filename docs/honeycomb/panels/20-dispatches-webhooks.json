@@ -1,0 +1,51 @@
+{
+  "dataset": "factory",
+  "name": "Dispatches, webhooks and tick errors",
+  "description": "Shows: Non-skip tick decisions (dispatch, mark_lost), webhook decisions (dispatched vs debounced) and tick errors over 7 days.\nWhy it matters: Keeps real dispatches, webhook debounce rates and control-plane tick errors visible instead of buried under 15-minute skip ticks.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "in",
+        "value": [
+          "tick.decision",
+          "webhook.decision",
+          "tick.error"
+        ]
+      },
+      {
+        "column": "kind",
+        "op": "!=",
+        "value": "skip"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "name",
+      "agent",
+      "event",
+      "kind",
+      "skipped",
+      "error"
+    ],
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ],
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 41,
+    "width": 12,
+    "height": 4
+  }
+}

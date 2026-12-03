@@ -1,0 +1,46 @@
+{
+  "dataset": "software-factory",
+  "name": "Tool errors and span exceptions",
+  "description": "Shows: Tool calls returning status=error and span exception events over 7 days, by agent, span name, tool name and exception type.\nWhy it matters: Surfaces silent tool errors (unknown context file, path errors) and uncaught model/harness exceptions that degrade runs.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "factory.tool.status",
+        "op": "=",
+        "value": "error"
+      },
+      {
+        "column": "name",
+        "op": "=",
+        "value": "exception"
+      }
+    ],
+    "filter_combination": "OR",
+    "breakdowns": [
+      "factory.agent",
+      "name",
+      "factory.tool.name",
+      "exception.type"
+    ],
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ],
+    "limit": 50,
+    "time_range": 604800
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 54,
+    "width": 6,
+    "height": 4
+  }
+}

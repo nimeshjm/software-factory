@@ -1,0 +1,64 @@
+{
+  "dataset": "factory",
+  "name": "Where runs die",
+  "description": "Shows: Live runs that did not succeed, ordered newest-first (event_ts), with phase, stop_reason, error and workflow_run_url (excludes dry_run). Reads run.finished.\nWhy it matters: The triage list: goes straight from a failing mode to the newest failing run and its Actions step log.",
+  "query": {
+    "calculations": [
+      {
+        "op": "MAX",
+        "column": "event_ts"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "status",
+        "op": "in",
+        "value": [
+          "failed",
+          "timeout",
+          "lost",
+          "denied"
+        ]
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "run_id",
+      "agent_d",
+      "subject",
+      "phase",
+      "stop_reason",
+      "error",
+      "workflow_run_url"
+    ],
+    "time_range": 604800,
+    "orders": [
+      {
+        "op": "MAX",
+        "column": "event_ts",
+        "order": "descending"
+      }
+    ],
+    "limit": 200
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 5,
+    "y_coordinate": 10,
+    "width": 7,
+    "height": 5
+  }
+}

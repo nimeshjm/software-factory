@@ -1,0 +1,47 @@
+{
+  "dataset": "factory",
+  "name": "Tick skips",
+  "description": "Shows: Scheduler tick skips per UTC day by agent and reason (bugs_first, no_eligible_bug, no_eligible_feature, in_flight, paid_budget...). Reads tick.decision with kind = skip.\nWhy it matters: Explains idle time without dispatches drowning in skip noise: an agent skipped for the same gate for days is a stalled pipeline.",
+  "query": {
+    "calculations": [
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "tick.decision"
+      },
+      {
+        "column": "kind",
+        "op": "=",
+        "value": "skip"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent",
+      "reason_d"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true,
+    "charts": [
+      {
+        "chart_index": 0,
+        "chart_type": "stacked"
+      }
+    ]
+  },
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 37,
+    "width": 6,
+    "height": 4
+  }
+}

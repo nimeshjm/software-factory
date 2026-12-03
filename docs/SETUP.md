@@ -54,34 +54,60 @@ All wrappers with `dry_run=true`, then `dry_run=false`, then control-plane dispa
 
 ## Honeycomb board
 
-Board link: [factory](https://ui.eu1.honeycomb.io/nimeshjm-personal/environments/software-factory/board/yb-Lgtn8QgrJ) (id in `docs/honeycomb/board.json`; re-running `scripts/honeycomb-board.sh` updates it in place and adds panels whose columns have appeared since).
+Board link: [factory](https://ui.eu1.honeycomb.io/nimeshjm-personal/environments/software-factory/board/yb-Lgtn8QgrJ) (id in `docs/honeycomb/board.json`), plus the companion [factory-prompts](https://ui.eu1.honeycomb.io/nimeshjm-personal/environments/software-factory/board/di-zkaisjBYm) board (`docs/honeycomb/prompts/board.json`) for token, prompt, cache and tool-context analysis. Re-running `scripts/honeycomb-board.sh` updates both boards in place and fills in any panels whose columns have appeared since.
 
-The board answers "are the agents' runs healthy?" from two Honeycomb datasets in the EU environment, last 7 days: `factory` (control-plane events: panels 01-07, 11 and 15-17) and `software-factory` (the harness's OTLP spans and span events: panels 08-10 and 12-14; the two cannot be joined), with `agent` and `dry_run` as board filters. It is code: `docs/honeycomb/derived_columns.json`, `docs/honeycomb/panels/*.json` (one saved query, annotation and panel each) and `docs/honeycomb/board.json`; the event fields are in `CONTRACTS.md` under "Honeycomb events".
+The boards answer "are the agents' runs healthy?" and "where do tokens go?" from two Honeycomb datasets in the EU environment: `factory` (control-plane events) and `software-factory` (the harness's OTLP spans and span events; the two cannot be joined), with `agent` (`agent_d`) and `dry_run` preset filters applying across both datasets. Everything is code: `docs/honeycomb/derived_columns.json`, `docs/honeycomb/panels/*.json`, `docs/honeycomb/board.json`, `docs/honeycomb/prompts/panels/*.json`, `docs/honeycomb/prompts/board.json`, and opt-in `docs/honeycomb/triggers.json`; the event fields are in `CONTRACTS.md` under "Honeycomb events".
 
-Apply it (owner only, never from Actions): `HONEYCOMB_CONFIG_KEY=<key> scripts/honeycomb-board.sh`, with a Honeycomb configuration key that has "Manage Queries and Columns" and "Manage Public Boards" (keep it out of the repo and out of Actions secrets). It first lists each dataset's columns and skips, with a warning naming the missing columns, every derived column, panel and board filter that needs a column that does not exist yet (Honeycomb only knows a column once an event has carried it). So the first run after a deploy gives a partial board, and `applied N of M panels` says which are missing; re-run later to fill it in (with no applicable panel it leaves the board alone). It then upserts the derived columns by alias, creates fresh queries and annotations, then creates the board (first run: commit the id it writes to `board.json`) or replaces it and deletes the previous annotations. `scripts/honeycomb-board.sh --dry-run` prints every request without a key and without calling the API.
+Apply it (owner only, never from Actions): `HONEYCOMB_CONFIG_KEY=<key> scripts/honeycomb-board.sh [--triggers]`, with a Honeycomb configuration key that has "Manage Queries and Columns" and "Manage Public Boards" (add "Manage Triggers" when using `--triggers`; keep it out of the repo and out of Actions secrets). It first lists each dataset's columns and skips, with a warning naming the missing columns, every derived column, panel and board filter that needs a column that does not exist yet (Honeycomb only knows a column once an event has carried it). So the first run after a deploy gives a partial board, and `applied N of M panels` says which are missing; re-run later to fill it in (with no applicable panel it leaves the board alone). It then upserts the derived columns by alias, creates fresh queries and annotations, creates each board (first run: commit the id it writes to `board.json`) or replaces it and deletes the previous annotations. Passing `--triggers` also upserts the 2 Free-plan triggers in `docs/honeycomb/triggers.json` (disabled by default, or enabled and wired to `$HONEYCOMB_RECIPIENT_ID` when set). `scripts/honeycomb-board.sh --dry-run [--triggers]` prints every request without a key and without calling the API.
+
+### `factory` ops board (`docs/honeycomb/panels/`)
 
 | Panel file | Shows | Reads |
 |---|---|---|
-| `00-runbook` | text: what to do when a panel is red, with the commands | nothing |
-| `01-success-rate` | AVG `run_ok` by `agent_d`, red line below 80% | `run.finished`: `agent_d`, `run_ok` (derived from `status`) |
-| `02-retry-loops` | subjects with more than one failed, timeout or lost run in 24 h | `run.finished`: `subject`, `agent_d`, `status` |
-| `03-run-outcomes` | runs per day by `agent_d`, stacked by `status` | `run.finished`: `agent_d`, `status` |
-| `04-where-runs-die` | table of failed, timeout, lost or denied runs with the stop reason, error and workflow link | `run.finished`: `run_id`, `agent_d`, `subject`, `phase`, `stop_reason`, `error`, `workflow_run_url`, `status` |
-| `05-quota-burn` | daily `model_calls` by `status`, red line at the daily quota of 400 | `run.finished`: `model_calls`, `status` |
-| `06-run-time` | P50/P95 run time, P95 queue time | `run.finished`: `duration_s`, `queue_s` |
-| `07-model-calls-vs-cap` | heatmap of model calls, daily max of calls/reservation, red line at 1.0 | `run.finished`: `model_calls`, `calls_ratio` (derived from `reserved_calls`) |
-| `08-model-reliability` | `chat` spans against `factory.model_retry` events per model | `software-factory`: `name`, `model_d` (derived from `gen_ai.request.model`, `factory.model_id`) |
-| `09-model-switches` | fallbacks by from, to, reason | span event `factory.model_switch`: `factory.model.from`, `.to`, `.reason` |
-| `10-model-retries` | throttles, stalls, 5xx per day | span event `factory.model_retry`: `factory.agent`, `factory.retry.reason`, `factory.model_id` |
-| `11-throttles` | throttles per agent | `run.finished`: `throttles` |
-| `12-tokens` | input and output tokens per agent, phase, model | model spans: `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `factory.agent`, `factory.phase`, `factory.model_id` |
-| `13-tool-guard-blocked` | denied tool calls | span event `tool_guard.blocked`: `factory.agent`, `rule` |
-| `14-guard-events` | other guard events | span events named `*.event`: `guard`, `rule` |
-| `15-pr-acceptance` | factory PRs closed in 30 days: merge rate and first-pass rate per agent | `pr.closed`: `agent`, `outcome` (derived `pr_merged`, `pr_first_pass`) |
-| `16-pr-outcomes` | PRs by outcome, autonomy label and agent | `pr.closed`: `outcome`, `autonomy`, `agent` |
-| `17-review-verdicts` | the reviewer's verdicts per day | `run.finished`: `agent_d`, `verdict` |
-| `18-tick-decisions` | what the tick decided per day by agent and reason (a gate held for days shows as one colour) | `tick.decision`: `agent`, `reason_d` (derived from `reason`, `kind`) |
-| `19-prs-opened` | factory PRs opened per day by agent | `pr.opened`: `agent` |
-| `20-merges-per-day` | factory PRs merged per day by autonomy label | `pr.closed`: `merged`, `autonomy` |
+| `00-header` | text: scope banner and links to control-plane dashboard, `factory-prompts`, and runbook | nothing |
+| `01-sec-health` | text: `## Health & triage` section divider | nothing |
+| `02-success-rate` | AVG `run_ok` by `agent_d` (live, non-`reused_review`), red line below 80% | `run.finished`: `agent_d`, `run_ok`, `dry_run`, `stop_reason` |
+| `03-retry-loops` | live subjects with more than one failed, timeout or lost run in 24 h | `run.finished`: `subject`, `agent_d`, `status`, `dry_run` |
+| `04-run-outcomes` | live model-backed runs per UTC day by `agent_d`, stacked by `status` | `run.finished`: `agent_d`, `status`, `dry_run`, `stop_reason` |
+| `05-failure-modes` | non-success live runs grouped by `agent_d`, `phase`, `stop_reason` | `run.finished`: `agent_d`, `phase`, `stop_reason`, `status`, `dry_run` |
+| `06-where-runs-die` | non-success live runs sorted newest-first (`event_ts`) with `error` and `workflow_run_url` | `run.finished`: `run_id`, `agent_d`, `subject`, `phase`, `stop_reason`, `error`, `workflow_run_url`, `event_ts` |
+| `07-sec-budget` | text: `## Budget, spend & latency` section divider | nothing |
+| `08-quota-burn` | daily live `model_calls` by `status`, red line at the daily quota of 400 | `run.finished`: `model_calls`, `status`, `dry_run` |
+| `09-paid-spend` | daily estimated paid-key USD spend by `agent_d` vs $0.50 daily cap | `run.finished`: `paid_cost_usd`, `agent_d`, `dry_run` |
+| `10-run-time` | daily P50/P95 run time, P95 queue time (live, non-`reused_review`) | `run.finished`: `duration_s`, `queue_s`, `dry_run`, `stop_reason` |
+| `11-llm-latency` | per-call LLM P50/P95 latency, median TTFT and Honeycomb catalog shadow cost | `chat`: `duration_ms`, `gen_ai.server.time_to_first_token`, `io.honeycomb.gen_ai.cost.estimated_total_cost` |
+| `12-model-calls-vs-cap` | heatmap of model calls, daily max of calls/reservation, red line at 1.0 | `run.finished`: `model_calls`, `calls_ratio`, `dry_run`, `stop_reason` |
+| `13-sec-delivery` | text: `## Delivery & scheduling` section divider | nothing |
+| `14-pr-acceptance` | factory PRs closed in 30 days: merge rate, first-pass rate, median `open_s` per agent | `pr.closed`: `agent`, `open_s`, `pr_merged`, `pr_first_pass` |
+| `15-pr-outcomes` | PRs by `outcome`, `autonomy`, `agent`, `needs_human` with median `open_s` | `pr.closed`: `outcome`, `autonomy`, `agent`, `needs_human`, `open_s` |
+| `16-prs-opened` | factory PRs opened per UTC day by `agent` | `pr.opened`: `agent` |
+| `17-merges-per-day` | factory PRs merged per UTC day by `autonomy` | `pr.closed`: `merged`, `autonomy` |
+| `18-review-verdicts` | real model-backed reviewer verdicts per UTC day | `run.finished`: `agent_d`, `status`, `dry_run`, `stop_reason`, `verdict` |
+| `19-tick-skips` | scheduler tick skips per UTC day by `agent` and `reason_d` | `tick.decision`: `kind`, `agent`, `reason_d` |
+| `20-dispatches-webhooks` | non-skip tick dispatches, webhook decisions (incl. debounced) and tick errors | `tick.decision`, `webhook.decision`, `tick.error`: `name`, `agent`, `event`, `kind`, `skipped`, `error` |
+| `21-sec-models` | text: `## Model reliability & guardrails` section divider | nothing |
+| `22-model-reliability` | `chat` calls (`SUM is_chat`), retries (`SUM is_retry`) and retry share (`AVG is_retry`) per model | `software-factory`: `name`, `model_d`, `is_chat`, `is_retry` |
+| `23-model-switches` | fallbacks by from, to, reason | span event `factory.model_switch`: `factory.model.from`, `.to`, `.reason` |
+| `24-model-retries` | failed model requests per UTC day by `factory.retry.reason` | span event `factory.model_retry`: `factory.retry.reason` |
+| `25-throttles` | daily throttles per agent (live runs) | `run.finished`: `throttles`, `agent_d`, `dry_run` |
+| `26-guard-activity` | all guard denials (`tool_guard.blocked`) and interventions (`*.event`) over 30 days | `software-factory`: `factory.agent`, `guard`, `rule` |
+| `27-tool-span-errors` | tool errors (`factory.tool.status=error`) and span `exception` events | `software-factory`: `factory.agent`, `name`, `factory.tool.name`, `exception.type` |
+| `28-runbook` | text: what to do when a panel is red, with the commands | nothing |
 
-Derived columns: `agent_d` on `factory` is `agent`, else parsed from `run_id`; `run_ok` on `factory` is 1 for a successful run; `pr_merged` and `pr_first_pass` on `factory` are 1/0 per `pr.closed` event (merged; merged without a revise round); `model_d` on `software-factory` is the model an event is about. The `agent_d` parse of `run_id` means events from before the `agent` field existed still group by agent.
+### `factory-prompts` board (`docs/honeycomb/prompts/panels/`)
+
+| Panel file | Shows | Reads |
+|---|---|---|
+| `00-header` | text: board scope and link back to `factory` ops board | nothing |
+| `01-tokens` | input, cached, output tokens, shadow cost & call counts (`name=chat` only, grouped by `model_d`) | `chat`: `gen_ai.usage.*`, `io.honeycomb.gen_ai.cost.estimated_total_cost`, `model_d` |
+| `02-cached-input` | daily `AVG(cache_hit_ratio)`, input tokens and cached input tokens per agent | `chat`: `cache_hit_ratio`, `gen_ai.usage.input_tokens`, `gen_ai.usage.cache_read.input_tokens` |
+| `03-prompt-size` | daily median & max input tokens per `chat` call by agent and phase | `chat`: `gen_ai.usage.input_tokens`, `factory.agent`, `factory.phase` |
+| `04-prompt-makeup` | average token breakdown per model request (`system`, `tools`, `task`, history parts) | `factory.prompt`: `factory.prompt.*_tokens` |
+| `05-input-by-request` | prompt size and history growth by request number per agent and phase | `factory.prompt`: `factory.agent`, `factory.phase`, `factory.prompt.request`, `total_tokens`, `history_tokens` |
+| `06-prompt-sections` | largest fixed prompt sections normalized via `task_section_d` | `factory.task_section`: `factory.agent`, `factory.phase`, `factory.task.part`, `task_section_d`, `section_tokens` |
+| `07-tool-result-tokens` | total tool result tokens put into context by tool | `factory.tool_call`: `factory.tool.name`, `factory.tool.result_tokens` |
+| `08-tool-result-size` | P50, P95 and MAX tool result tokens per call by tool and agent | `factory.tool_call`: `factory.tool.name`, `factory.agent`, `factory.tool.result_tokens` |
+| `09-tool-batching` | tool calls (`SUM is_tool_call`), model calls (`SUM is_chat`) and tool share (`AVG is_tool_call`) | `software-factory`: `factory.agent`, `factory.phase`, `is_tool_call`, `is_chat` |
+| `10-re-reads` | files read twice or more in one run (`read_file`, `read_context`) | `factory.tool_call`: `factory.run_id`, `factory.tool.target` |
+
+Derived columns: `factory` defines `agent_d`, `calls_ratio`, `run_ok`, `pr_merged`, `pr_first_pass`, `reason_d`, and `event_ts`; `software-factory` defines `model_d`, `agent_d`, `dry_run`, `is_chat`, `is_retry`, `is_tool_call`, `cache_hit_ratio`, and `task_section_d` (so the `agent` and `dry_run` board filters work across both datasets).

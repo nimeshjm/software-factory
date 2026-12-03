@@ -18,12 +18,6 @@
     "description": "1 for a successful run.finished, else 0: AVG(run_ok) is the success rate."
   },
   {
-    "dataset": "software-factory",
-    "alias": "model_d",
-    "expression": "IF(EQUALS($name, \"factory.model_retry\"), $factory.model_id, $gen_ai.request.model)",
-    "description": "The model an event is about: the failing model for factory.model_retry, else the chat span's gen_ai.request.model (factory.model_id on spans is the run's primary model and wrong after a switch)."
-  },
-  {
     "dataset": "factory",
     "alias": "pr_merged",
     "expression": "IF(EQUALS($outcome, \"closed_unmerged\"), 0, 1)",
@@ -40,5 +34,59 @@
     "alias": "reason_d",
     "expression": "COALESCE(REG_VALUE($reason, `^([a-z_]+)`), $kind)",
     "description": "tick.decision reason without the per-issue detail (no_eligible_feature (#107:...) -> no_eligible_feature); the kind (dispatch, mark_lost) when there is no reason."
+  },
+  {
+    "dataset": "factory",
+    "alias": "event_ts",
+    "expression": "EVENT_TIMESTAMP()",
+    "description": "Event timestamp in epoch seconds; used to sort failure tables newest-first."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "model_d",
+    "expression": "IF(EQUALS($name, \"factory.model_retry\"), $factory.model_id, $gen_ai.request.model)",
+    "description": "The model an event is about: the failing model for factory.model_retry, else the chat span's gen_ai.request.model (factory.model_id on spans is the run's primary model and wrong after a switch)."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "agent_d",
+    "expression": "$factory.agent",
+    "description": "Agent name alias on software-factory so the board agent preset filter applies across both datasets."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "dry_run",
+    "expression": "$factory.dry_run",
+    "description": "Dry-run flag alias on software-factory so the board dry_run preset filter applies across both datasets."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "is_chat",
+    "expression": "IF(EQUALS($name, \"chat\"), 1, 0)",
+    "description": "1 for chat spans, else 0: SUM(is_chat) counts model calls in combined ratio tables."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "is_retry",
+    "expression": "IF(EQUALS($name, \"factory.model_retry\"), 1, 0)",
+    "description": "1 for factory.model_retry span events, else 0: SUM(is_retry) and AVG(is_retry) show retry counts and share in combined tables."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "is_tool_call",
+    "expression": "IF(EQUALS($name, \"factory.tool_call\"), 1, 0)",
+    "description": "1 for factory.tool_call span events, else 0: SUM(is_tool_call) and AVG(is_tool_call) show batching against chat spans."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "cache_hit_ratio",
+    "expression": "DIV(COALESCE($gen_ai.usage.cache_read.input_tokens, 0), $gen_ai.usage.input_tokens)",
+    "description": "Fraction of chat input tokens served from Gemini's implicit cache (0.0 to 1.0)."
+  },
+  {
+    "dataset": "software-factory",
+    "alias": "task_section_d",
+    "expression": "IF(REG_MATCH($factory.task.section, `^(Pull request|Issue) #[0-9]+`), REG_VALUE($factory.task.section, `^(Pull request|Issue)`), $factory.task.section)",
+    "description": "Normalises per-subject task headings (Pull request #153 -> Pull request, Issue #42 -> Issue) so fixed-prompt section sizes aggregate cleanly."
   }
 ]

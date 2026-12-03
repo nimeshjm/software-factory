@@ -1,0 +1,64 @@
+{
+  "dataset": "factory",
+  "name": "Model calls vs cap",
+  "description": "Shows: Heatmap of model_calls per agent and daily max of calls_ratio (model_calls / reserved_calls; 1.0 = full reservation used) for live model-backed runs (excludes dry_run and reused_review). Reads run.finished.\nWhy it matters: Shows whether call budgets are sized right. Runs pinned at 1.0 are cut off early; runs far below hold quota other agents could use.",
+  "query": {
+    "calculations": [
+      {
+        "op": "HEATMAP",
+        "column": "model_calls"
+      },
+      {
+        "op": "MAX",
+        "column": "calls_ratio"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      },
+      {
+        "column": "stop_reason",
+        "op": "!=",
+        "value": "reused_review"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent_d"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 24,
+    "width": 12,
+    "height": 4
+  },
+  "visualization_settings": {
+    "utc_xaxis": true,
+    "charts": [
+      {
+        "chart_index": 1,
+        "thresholds": [
+          {
+            "value": 1.0,
+            "color": "red",
+            "operation": "gt",
+            "line_style": "dotted",
+            "label": "reservation used"
+          }
+        ]
+      }
+    ]
+  }
+}

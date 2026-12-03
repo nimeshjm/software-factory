@@ -1,0 +1,48 @@
+{
+  "dataset": "factory",
+  "name": "Throttles per agent",
+  "description": "Shows: Sum of throttles reported by live finished runs per UTC day, per agent (excludes dry_run). Reads run.finished.\nWhy it matters: Each throttle is a wait of up to a minute: runs slow down and may time out. Check Model retries per day to separate rate pressure from Gemini 503 overload.",
+  "query": {
+    "calculations": [
+      {
+        "op": "SUM",
+        "column": "throttles"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "run.finished"
+      },
+      {
+        "column": "dry_run",
+        "op": "!=",
+        "value": true
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "agent_d"
+    ],
+    "time_range": 604800,
+    "granularity": 86400,
+    "orders": [
+      {
+        "op": "SUM",
+        "column": "throttles",
+        "order": "descending"
+      }
+    ]
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true
+  },
+  "position": {
+    "x_coordinate": 6,
+    "y_coordinate": 50,
+    "width": 6,
+    "height": 4
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "dataset": "software-factory",
+  "name": "Input tokens served from Gemini's cache",
+  "description": "Shows: Mean implicit cache hit ratio (AVG cache_hit_ratio), total input tokens and cached input tokens per UTC day on chat spans, by agent.\nWhy it matters: Cached input is billed at 10% of input price (and paid_cost_usd already prices cache reads at billing.prices_usd_per_m.*.cached_input). Keeping prompts stable raises the hit ratio and lowers cost.",
+  "query": {
+    "calculations": [
+      {
+        "op": "AVG",
+        "column": "cache_hit_ratio"
+      },
+      {
+        "op": "SUM",
+        "column": "gen_ai.usage.input_tokens"
+      },
+      {
+        "op": "SUM",
+        "column": "gen_ai.usage.cache_read.input_tokens"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "chat"
+      },
+      {
+        "column": "gen_ai.usage.input_tokens",
+        "op": "exists"
+      }
+    ],
+    "filter_combination": "AND",
+    "breakdowns": [
+      "factory.agent"
+    ],
+    "time_range": 604800,
+    "granularity": 86400
+  },
+  "query_style": "graph",
+  "visualization_settings": {
+    "utc_xaxis": true
+  },
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 5,
+    "width": 6,
+    "height": 4
+  }
+}
