@@ -11,10 +11,18 @@ from .autonomy import classify_autonomy
 GREEN = {"success", "neutral", "skipped"}
 CRON_TRIGGERS = {"cron", "schedule"}
 # Generated lockfiles (matched by basename) do not count toward limits.max_diff_lines; they still count as files.
+# Deleted files (changeType == "DELETED" or status == "removed") do not count toward limits.max_diff_lines or
+# limits.max_diff_files; they are still checked by plan_files and classify_autonomy.
 LOCKFILES = frozenset({
     "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock",
     "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock", "go.sum",
 })
+DELETED_STATUSES = frozenset({"DELETED", "REMOVED"})
+
+
+def _is_deleted(f: dict[str, Any]) -> bool:
+    status = str(f.get("changeType") or f.get("status") or "").upper()
+    return status in DELETED_STATUSES
 
 
 @dataclass
@@ -79,12 +87,13 @@ def merge_policy(pr: dict[str, Any], factory_cfg: dict[str, Any], plan_files: li
             if extra:
                 blockers.append(f"files outside plan: {', '.join(extra[:5])}")
 
-    lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in files
+    non_deleted = [f for f in files if not _is_deleted(f)]
+    lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in non_deleted
                 if f["path"].rsplit("/", 1)[-1] not in LOCKFILES)
     if lines > max_lines:
-        blockers.append(f"diff too large: {lines} lines > {max_lines} (lockfiles excluded)")
-    if len(files) > max_files:
-        blockers.append(f"too many files: {len(files)} > {max_files}")
+        blockers.append(f"diff too large: {lines} lines > {max_lines} (lockfiles and deleted files excluded)")
+    if len(non_deleted) > max_files:
+        blockers.append(f"too many files: {len(non_deleted)} > {max_files} (deleted files excluded)")
 
     deps = _bumped_deps(pr) if is_dependabot else []
     # Dependency-only Dependabot bumps are dark only when the profile sets dark_dependency_bumps (see classify_autonomy).

@@ -72,7 +72,7 @@ your notes.
 {{target_profile}}
 
 ## Size and style limits
-Total change at most 300 changed lines and at most 8 files, as one vertical slice (code + test + doc for one
+Total change at most 300 changed lines and at most 8 files (excluding deleted files from both limits, and lockfiles from lines), as one vertical slice (code + test + doc for one
 behaviour). If the work does not fit, do the smallest slice that stands alone and say what remains. Follow
 `.agents/conventions.md` for style, patterns and forbidden practices. When touching already-instrumented
 code add telemetry attributes as the conventions describe (low cardinality, no secrets) and do not add new
@@ -89,7 +89,7 @@ spans.
 4. Add the planned telemetry attributes (attributes only, no new spans, no secrets).
 5. Run `run_checks` for the whole suite, lint and typecheck. Fix failures at the cause; never delete, skip
    or weaken tests or loosen types or lint rules. After 3 attempts on the same failure stop with `checks_passed: false`.
-6. Check `git diff --stat` is within 300 lines and 8 files.
+6. Check `git diff --stat` is within 300 lines and 8 files (excluding deleted files from both limits, and lockfiles from lines).
 7. Commit with `git_commit`: imperative subject ending with `(#N)`, a body that states root cause and fix in
    2-4 lines, and the `Co-Authored-By` trailer from `.agents/conventions.md`. Two commits are fine: test,
    then fix.

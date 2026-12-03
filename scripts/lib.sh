@@ -167,7 +167,7 @@ fetch_pr_json() {
   jq "$JQ_NORM"'
     {number, title, body: (.body // ""), author: (.author | normauthor), authorAssociation: $assoc,
      labels: [.labels[].name], headRefName, baseRefName, isDraft, mergeable,
-     files: [.files[] | {path, additions, deletions}],
+     files: [.files[] | {path, additions, deletions, changeType}],
      diff: $diff,
      checks: [.statusCheckRollup[]? | {name: (.name // .context), status: ((.status // "COMPLETED") | ascii_downcase),
                                       conclusion: ((.conclusion // .state // "") | ascii_downcase)}],

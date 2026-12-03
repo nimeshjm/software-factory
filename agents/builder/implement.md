@@ -78,7 +78,7 @@ docs or your own knowledge; follow a link from a fetched page only when it is pl
 {{target_profile}}
 
 ## Size and style limits
-Total change at most 300 changed lines and at most 8 files, as one vertical slice (code + test + doc for one
+Total change at most 300 changed lines and at most 8 files (excluding deleted files from both limits, and lockfiles from lines), as one vertical slice (code + test + doc for one
 behaviour). If the work does not fit, do the smallest slice that stands alone and say what remains. Follow
 `.agents/conventions.md` for style, patterns and forbidden practices. When touching already-instrumented
 code add telemetry attributes as the conventions describe (low cardinality, no secrets) and do not add new
@@ -98,7 +98,7 @@ spans.
    delete tests, do not skip tests, do not loosen types or lint rules to silence an error. Retry at most 3
    times on the same failure, then stop and report `checks_passed: false` with the failing summary in
    `notes`.
-6. Check scope with `git diff --stat`: at most 300 changed lines and 8 files. If over, back out the least
+6. Check scope with `git diff --stat`: at most 300 changed lines and 8 files (excluding deleted files from both limits, and lockfiles from lines). If over, back out the least
    essential part.
 7. Commit with `git_commit`. Message: imperative subject under 72 chars ending with the issue number in
    parentheses, for example `Add retry limit to the sync job (#123)`; a short body explaining why; end with

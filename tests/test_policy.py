@@ -41,7 +41,7 @@ def test_merge_blockers(factory_cfg):
     assert "too many files" in blocked(_pr(files=big), plan=[f["path"] for f in big])
     assert "diff too large" in blocked(_pr(files=[{"path": "docs/a.md", "additions": 300, "deletions": 1}]))
     assert "draft" in blocked(_pr(isDraft=True))
-    assert "diff too large: 301 lines > 300 (lockfiles excluded)" in blocked(
+    assert "diff too large: 301 lines > 300 (lockfiles and deleted files excluded)" in blocked(
         _pr(files=[{"path": "docs/a.md", "additions": 300, "deletions": 1}]))
 
 
@@ -62,13 +62,13 @@ def test_merge_lockfiles_excluded_from_line_count(factory_cfg):
     assert d.merge, d.reasons
     # a non-lockfile of the same size is still blocked, with the new text
     d = run(_lock_files("src/data.json"))
-    assert not d.merge and "diff too large: 352 lines > 300 (lockfiles excluded)" in d.reasons
+    assert not d.merge and "diff too large: 352 lines > 300 (lockfiles and deleted files excluded)" in d.reasons
     # a name that merely ends in a lockfile name is not a lockfile
     assert not run(_lock_files("my-package-lock.json")).merge
     # lockfiles still count toward max_diff_files
     many = [{"path": f"sub{i}/package-lock.json", "additions": 500, "deletions": 0} for i in range(9)]
     d = run(many)
-    assert not d.merge and d.reasons == ["too many files: 9 > 8"]
+    assert not d.merge and d.reasons == ["too many files: 9 > 8 (deleted files excluded)"]
 
 
 def test_merge_approved_field(factory_cfg):
@@ -223,3 +223,128 @@ def test_merge_with_amigos(factory_cfg):
     assert not decide([{"author": "tess[bot]", "state": "APPROVED"}]).merge
     assert decide([{"author": "stranger", "state": "APPROVED"}], cfg=factory_cfg).merge
     assert decide([], cfg=factory_cfg).reasons == ["autonomy:lit requires a human APPROVED review"]
+
+
+def test_merge_deleted_files_excluded_from_diff_counts(factory_cfg):
+    approved = [{"author": "maintainer", "state": "APPROVED"}]
+
+    def decide(files, plan=None, reviews=approved):
+        plan_list = [f["path"] for f in files] if plan is None else plan
+        return merge_policy(_pr(files=files, reviews=reviews), factory_cfg, plan_list, False, "pull_request")
+
+    # 1. 3 DELETED files (777 deletions) + 7 MODIFIED files (28 lines) = 10 total files -> allowed
+    deleted = [{"path": f"src/old{i}.py", "additions": 0, "deletions": 259, "changeType": "DELETED"} for i in range(3)]
+    modified = [{"path": f"src/mod{i}.py", "additions": 2, "deletions": 2, "changeType": "MODIFIED"} for i in range(7)]
+    d = decide(deleted + modified)
+    assert d.merge, d.reasons
+
+    # 2. REST-style status: "removed" and lowercase changeType: "deleted" are also excluded
+    rest_deleted = [
+        {"path": "src/r1.py", "additions": 0, "deletions": 400, "status": "removed"},
+        {"path": "src/r2.py", "additions": 0, "deletions": 400, "changeType": "deleted"},
+    ]
+    eight_mod = [{"path": f"src/m{i}.py", "additions": 1, "deletions": 0, "changeType": "MODIFIED"} for i in range(8)]
+    assert decide(rest_deleted + eight_mod).merge
+
+    # 3. Non-deleted files still trigger both limits
+    nine_mod = [{"path": f"src/m{i}.py", "additions": 1, "deletions": 0, "changeType": "MODIFIED"} for i in range(9)]
+    d_files = decide(deleted + nine_mod)
+    assert not d_files.merge and d_files.reasons == ["too many files: 9 > 8 (deleted files excluded)"]
+
+    big_mod = [{"path": "src/big.py", "additions": 300, "deletions": 1, "changeType": "MODIFIED"}]
+    d_lines = decide(deleted + big_mod)
+    assert not d_lines.merge and d_lines.reasons == ["diff too large: 301 lines > 300 (lockfiles and deleted files excluded)"]
+
+    # 4. plan_files still enforced for deleted files
+    d_plan = decide(deleted + modified[:1], plan=[modified[0]["path"]] + [f["path"] for f in deleted[:2]])
+    assert not d_plan.merge and "files outside plan: src/old2.py" in d_plan.reasons
+
+    # 5. classify_autonomy still enforced for deleted files
+    dark_edit = [{"path": "docs/a.md", "additions": 1, "deletions": 0, "changeType": "MODIFIED"}]
+    lit_delete = [{"path": "src/old.py", "additions": 0, "deletions": 10, "changeType": "DELETED"}]
+    d_lit = decide(dark_edit + lit_delete, reviews=[])
+    assert not d_lit.merge and d_lit.reasons == ["autonomy:lit requires a human APPROVED review"]
+
+    # 6. All-deleted PR: 10 deleted docs -> dark & merges; deleted src file without approval -> lit & blocked
+    ten_dark_del = [{"path": f"docs/old{i}.md", "additions": 0, "deletions": 100, "changeType": "DELETED"} for i in range(10)]
+    assert decide(ten_dark_del, reviews=[]).merge
+    assert decide(lit_delete, reviews=[]).reasons == ["autonomy:lit requires a human APPROVED review"]
+
+    # 7. Interaction with lockfiles: lockfile counts toward max_diff_files (not lines), deleted counts toward neither
+    lock = [{"path": "package-lock.json", "additions": 500, "deletions": 0, "changeType": "MODIFIED"}]
+    seven_src = [{"path": f"src/s{i}.py", "additions": 2, "deletions": 1, "changeType": "MODIFIED"} for i in range(7)]
+    assert decide(deleted + lock + seven_src).merge
+    eight_src = [{"path": f"src/s{i}.py", "additions": 2, "deletions": 1, "changeType": "MODIFIED"} for i in range(8)]
+    d_lock_files = decide(deleted + lock + eight_src)
+    assert not d_lock_files.merge and d_lock_files.reasons == ["too many files: 9 > 8 (deleted files excluded)"]
+
+
+def test_fetch_pr_json_preserves_change_type(tmp_path, factory_cfg):
+    import json
+    import os
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    raw_pr = {
+        "number": 153,
+        "title": "Remove unused client (#116)",
+        "body": "Summary\n\nCloses #116\n",
+        "author": {"login": "factory-bot", "is_bot": True},
+        "labels": [],
+        "headRefName": "feat/116-remove-unused",
+        "baseRefName": "main",
+        "isDraft": False,
+        "mergeable": "MERGEABLE",
+        "files": [
+            {"path": "src/old.ts", "additions": 0, "deletions": 387, "changeType": "DELETED"},
+            {"path": "src/env.ts", "additions": 1, "deletions": 4, "changeType": "MODIFIED"},
+        ],
+        "statusCheckRollup": [{"name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+        "reviews": [{"author": {"login": "maintainer", "is_bot": False}, "state": "APPROVED"}],
+    }
+    raw_file = tmp_path / "raw_pr.json"
+    raw_file.write_text(json.dumps(raw_pr))
+
+    stub = f"""#!/usr/bin/env bash
+case "$1 $2" in
+  "pr view") cat "{raw_file}" ;;
+  "pr diff") printf 'diff --git a/src/env.ts b/src/env.ts\\n' ;;
+  "api graphql") printf '[]' ;;
+  "api --paginate") printf '[]' ;;
+  api*)
+    if [[ "$*" == *"/reviews"* || "$*" == *"/comments"* ]]; then
+      printf '[]'
+    else
+      printf 'CONTRIBUTOR'
+    fi
+    ;;
+esac
+"""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    gh = bindir / "gh"
+    gh.write_text(stub)
+    gh.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "TARGET_REPO": "owner/repo",
+    }
+    proc = subprocess.run(
+        ["bash", "-c", "source scripts/lib.sh; fetch_pr_json 153"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    pr = json.loads(proc.stdout)
+    assert pr["files"] == [
+        {"path": "src/old.ts", "additions": 0, "deletions": 387, "changeType": "DELETED"},
+        {"path": "src/env.ts", "additions": 1, "deletions": 4, "changeType": "MODIFIED"},
+    ]
+    decision = merge_policy(pr, factory_cfg, ["src/old.ts", "src/env.ts"], False, "pull_request")
+    assert decision.merge, decision.reasons

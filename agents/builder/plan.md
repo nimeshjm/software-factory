@@ -61,7 +61,7 @@ true, with that reason) or another reason in step 8 applies.
 {{target_profile}}
 
 ## Size and style limits
-Total change at most 300 changed lines and at most 8 files, as one vertical slice (code + test + doc for one
+Total change at most 300 changed lines and at most 8 files (excluding deleted files from both limits, and lockfiles from lines), as one vertical slice (code + test + doc for one
 behaviour). If the work does not fit, do the smallest slice that stands alone and say what remains. Follow
 `.agents/conventions.md` for style, patterns and forbidden practices. When touching already-instrumented
 code add telemetry attributes as the conventions describe (low cardinality, no secrets) and do not add new
@@ -74,7 +74,7 @@ spans.
    needs more, plan only the first standalone slice and list the rest under `risk_notes` as follow-ups.
 3. Write at most 10 steps, each one imperative sentence naming the file and the change. Tests come with the
    step they cover. Order so the checks pass after every step.
-4. List the exact files to be touched (`files`), including new ones. The merge policy requires the final
+4. List the exact files to be touched (`files`), including new and deleted ones. The merge policy requires the final
    diff to be a subset of this list, so include every file you will need (tests, docs, fixtures) and
    nothing speculative.
 5. Specify tests: names and what each asserts (follow the test patterns in `.agents/conventions.md`, plain
