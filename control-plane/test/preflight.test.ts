@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { planTick, parseDependencies, failureBackoff, reviseCandidates, overloadedReviews, type TickState, type IssueInfo, type RecentRun } from "../src/preflight";
+import {
+  planTick,
+  parseDependencies,
+  parseParentEpics,
+  epicsWithoutOpenChildren,
+  closableEpics,
+  blockReason,
+  candidateQueue,
+  urgentBugs,
+  failureBackoff,
+  reviseCandidates,
+  overloadedReviews,
+  type TickState,
+  type IssueInfo,
+  type RecentRun,
+} from "../src/preflight";
 import { AGENT_SPECS } from "../src/config";
 
 const NOW = new Date("2026-10-21T10:07:00Z");
@@ -321,5 +336,52 @@ describe("overloadedReviews", () => {
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [{ ...rr("failed", 90, "pr:9", "reviewer"), stopReason: "exception" }] }, NOW)).toEqual([]);
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(300), ov(200), ov(100)] }, NOW)).toEqual([]);
     expect(overloadedReviews({ openPRs: [], recentRuns: [ov(90)] }, NOW)).toEqual([]);
+  });
+});
+
+describe("epic policy and auto-close", () => {
+  it("excludes epic-labelled issues from candidateQueue, planTick, and urgentBugs", () => {
+    const epicFeature = issue(115, ["status:plan-review", "plan:approved", "enhancement", "risk:high", "epic"]);
+    const epicBug = issue(120, ["status:backlog", "bug", "priority:1", "epic"]);
+    const normalFeature = feat(104, ["priority:2"]);
+    expect(blockReason(epicFeature, new Set([115]))).toBe("epic");
+    expect(candidateQueue({ openIssues: [epicFeature, normalFeature], openPRs: [] }, ["feature", "enhancement"], NOW).map((c) => c.issue.number)).toEqual([104]);
+    expect(candidateQueue({ openIssues: [epicBug], openPRs: [] }, ["bug"], NOW)).toEqual([]);
+    expect(urgentBugs([epicBug])).toEqual([]);
+    const d = planTick(base({ openIssues: [epicFeature, epicBug, normalFeature] }), NOW);
+    expect(dispatched(d).map((x) => [x.agent, x.subject])).toEqual([["builder", "issue:104"]]);
+  });
+
+  it("parseParentEpics matches standalone Part of #N lines only", () => {
+    expect(parseParentEpics("Context\n\nPart of #115\n")).toEqual([115]);
+    expect(parseParentEpics("Part of: #106\r\nPart of #115\r\n")).toEqual([106, 115]);
+    expect(parseParentEpics("this was part of #115 earlier")).toEqual([]);
+    expect(parseParentEpics(null)).toEqual([]);
+  });
+
+  it("closableEpics finds epics with zero open children and >=1 closed child, ignoring self-refs and unsplit epics", () => {
+    const epic115 = issue(115, ["epic", "status:plan-review"], { body: "Part of #115" });
+    const epic106 = issue(106, ["epic", "status:plan-review"]);
+    const epic200 = issue(200, ["epic"]); // unsplit manual epic: 0 closed children
+    const nonEpic = issue(300, ["enhancement"]);
+    const openChild109 = issue(109, ["enhancement", "status:backlog"], { body: "Part of #106" });
+    const closedChild116 = issue(116, ["enhancement"], { body: "Part of #115" });
+    const closedChild117 = issue(117, ["enhancement"], { body: "Part of #115" });
+    const closedChild301 = issue(301, ["enhancement"], { body: "Part of #300" });
+
+    const open = [epic115, epic106, epic200, nonEpic, openChild109];
+    expect(epicsWithoutOpenChildren(open).map((i) => i.number)).toEqual([115, 200]);
+    expect(closableEpics(open, [closedChild117, closedChild116, closedChild301])).toEqual([
+      { epic: 115, closedChildren: [116, 117] },
+    ]);
+  });
+
+  it("planTick emits close_epic decisions (skipped when paused)", () => {
+    const epic115 = issue(115, ["epic", "status:plan-review", "plan:approved"]);
+    const closed116 = issue(116, ["enhancement"], { body: "Part of #115" });
+    const closed117 = issue(117, ["enhancement"], { body: "Part of #115" });
+    const d = planTick(base({ openIssues: [epic115], closedIssues: [closed116, closed117] }), NOW);
+    expect(d).toEqual([{ kind: "close_epic", epic: 115, closedChildren: [116, 117] }]);
+    expect(planTick(base({ paused: true, openIssues: [epic115], closedIssues: [closed116, closed117] }), NOW)).toEqual([]);
   });
 });

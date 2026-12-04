@@ -1,10 +1,10 @@
 import { agentSpec, AGENT_SPECS, dailyPaidCap, dailyQuota, maxOpenFactoryPrs, runPaidCap } from "./config";
 import { dispatchRun } from "./dispatch";
-import { listIssues, listOpenPRs } from "./github";
+import { closeEpicIfOpen, listIssues, listOpenPRs } from "./github";
 import { sendAlert } from "./alert";
 import { sendEvent } from "./honeycomb";
 import { finishedEvent } from "./ledger";
-import { planTick, type Decision, type TickState } from "./preflight";
+import { epicsWithoutOpenChildren, planTick, type Decision, type TickState } from "./preflight";
 import { isPaused, loadPaidBudget, loadQuota, paidExhausted } from "./quota";
 import type { Env, RunRow } from "./types";
 
@@ -42,12 +42,17 @@ export async function loadTickState(env: Env, now: Date): Promise<TickState> {
   base.openPRs = prs.map((p) => ({ number: p.number, headRef: p.headRef, body: p.body, author: p.author, labels: p.labels }));
   base.openIssues = issues.map((i) => ({ number: i.number, labels: i.labels, authorAssociation: i.authorAssociation, body: i.body }));
   base.unlabeledIssues = issues.filter((i) => i.labels.length === 0).map((i) => i.number);
+  if (epicsWithoutOpenChildren(base.openIssues).length > 0) {
+    const closed = await listIssues(env, env.TARGET_REPO, { state: "closed", sort: "updated", direction: "desc", maxPages: 3 });
+    base.closedIssues = closed.map((i) => ({ number: i.number, labels: i.labels, authorAssociation: i.authorAssociation, body: i.body }));
+  }
   return base;
 }
 
 export function summarize(d: Decision): Record<string, unknown> {
   if (d.kind === "dispatch") return { kind: d.kind, agent: d.agent, subject: d.subject, run_id: d.inputs.run_id, reserved: d.reservedCalls };
   if (d.kind === "mark_lost") return { kind: d.kind, run_id: d.runId };
+  if (d.kind === "close_epic") return { kind: d.kind, epic: d.epic, closed_children: d.closedChildren };
   return { kind: d.kind, agent: d.agent, reason: d.reason };
 }
 
@@ -67,6 +72,15 @@ export async function runTick(env: Env, ctx: ExecutionContext, now: Date = new D
         const lost = await env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(d.runId).first<RunRow>();
         if (lost) void sendEvent(env, finishedEvent(lost, { status: "lost", stop_reason: "timeout_no_report" }, now), ctx);
         await sendAlert(env, `factory: run ${d.runId} marked lost (no report before timeout)`, ctx);
+      } else if (d.kind === "close_epic") {
+        const closed = await closeEpicIfOpen(env, env.TARGET_REPO, d.epic, {
+          closedChildren: d.closedChildren,
+          trigger: "cron",
+        });
+        outcome = { ...outcome, ok: closed };
+        if (closed) {
+          void sendEvent(env, { name: "epic.closed", epic_number: d.epic, trigger: "cron", closed_children: d.closedChildren }, ctx);
+        }
       } else if (d.kind === "dispatch") {
         const r = await dispatchRun(env, { agent: d.agent, subject: d.subject, inputs: d.inputs, reservedCalls: d.reservedCalls, trigger: "cron" }, ctx, now);
         outcome = { ...outcome, ok: r.ok, ...(r.ok ? {} : { reason: r.reason }) };

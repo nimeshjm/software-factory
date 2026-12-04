@@ -196,10 +196,20 @@ function mapIssue(i: any): GhIssue {
 export async function listIssues(
   env: Env,
   repo: string,
-  opts: { labels?: string[]; state?: "open" | "closed" | "all"; maxPages?: number; since?: string; includePRs?: boolean } = {},
+  opts: {
+    labels?: string[];
+    state?: "open" | "closed" | "all";
+    sort?: "created" | "updated" | "comments";
+    direction?: "asc" | "desc";
+    maxPages?: number;
+    since?: string;
+    includePRs?: boolean;
+  } = {},
 ): Promise<GhIssue[]> {
   const q = new URLSearchParams({ state: opts.state ?? "open", per_page: "100" });
   if (opts.labels?.length) q.set("labels", opts.labels.join(","));
+  if (opts.sort) q.set("sort", opts.sort);
+  if (opts.direction) q.set("direction", opts.direction);
   if (opts.since) q.set("since", opts.since);
   const raw = await paginate<any>(env, repo, `/repos/${repo}/issues?${q}`, opts.maxPages ?? 3);
   return raw.filter((i) => opts.includePRs || !i.pull_request).map(mapIssue);
@@ -209,4 +219,54 @@ export async function getIssue(env: Env, repo: string, n: number): Promise<GhIss
   const res = await ghFetch(env, repo, `/repos/${repo}/issues/${n}`);
   if (!res.ok) throw new Error(`getIssue #${n} failed: ${res.status}`);
   return mapIssue(await res.json());
+}
+
+const EPIC_STRIP_LABELS = new Set([
+  "status:backlog",
+  "status:plan-review",
+  "status:in-progress",
+  "status:in-review",
+  "plan:approved",
+]);
+
+/** Pure: labels for an auto-closed epic (strips transient workflow/approval labels, ensures status:done). */
+export function epicClosedLabels(labels: string[]): string[] {
+  const kept = labels.filter((l) => !EPIC_STRIP_LABELS.has(l));
+  if (!kept.includes("status:done")) kept.push("status:done");
+  return kept;
+}
+
+export async function createIssueComment(env: Env, repo: string, n: number, body: string): Promise<void> {
+  const res = await ghFetch(env, repo, `/repos/${repo}/issues/${n}/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ body }),
+  });
+  if (!res.ok) throw new Error(`createIssueComment #${n} failed: ${res.status}`);
+}
+
+export async function closeEpicIfOpen(
+  env: Env,
+  repo: string,
+  epicNumber: number,
+  opts: { closedChildren: number[]; trigger: "webhook" | "cron" },
+): Promise<boolean> {
+  const epic = await getIssue(env, repo, epicNumber);
+  if (epic.state !== "open" || !epic.labels.includes("epic")) return false;
+  const comment =
+    opts.trigger === "webhook" && opts.closedChildren.length === 1
+      ? `<!-- factory:epic-closed -->\nAll child issues for this epic are closed (last closed: #${opts.closedChildren[0]}). Closing epic.`
+      : `<!-- factory:epic-closed -->\nAll child issues for this epic are closed (${opts.closedChildren.map((n) => `#${n}`).join(", ")}). Closing epic.`;
+  await createIssueComment(env, repo, epicNumber, comment);
+  const res = await ghFetch(env, repo, `/repos/${repo}/issues/${epicNumber}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      state: "closed",
+      state_reason: "completed",
+      labels: epicClosedLabels(epic.labels),
+    }),
+  });
+  if (!res.ok) throw new Error(`closeEpicIfOpen #${epicNumber} failed: ${res.status}`);
+  return true;
 }

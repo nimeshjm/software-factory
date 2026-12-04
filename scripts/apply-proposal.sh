@@ -146,7 +146,7 @@ apply_triage() {
     fi
     out="$(create_issue "$title" "$TMP/b.md" "$lbls")"
     created+=("${out:-0}")
-    if [ -n "$parent" ] && [ -n "$out" ]; then edit_labels issue "$parent" epic ""; fi
+    if [ -n "$parent" ] && [ -n "$out" ]; then edit_labels issue "$parent" epic "status:backlog,status:plan-review,plan:approved"; fi
   done
   log "triage applied: $(jq -r '.summary' "$f" | head -c 300)"
 }

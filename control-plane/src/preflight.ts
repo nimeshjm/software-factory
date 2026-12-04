@@ -42,6 +42,8 @@ export interface TickState {
   maxOpenFactoryPrs: number;
   /** Open issues with no labels at all. */
   unlabeledIssues: number[];
+  /** Closed issues (loaded only when an open epic has no open children); used for epic auto-close. */
+  closedIssues?: IssueInfo[];
   /** Free quota and paid budget both gone (quota.ts paidExhausted): dispatch nothing, skip reason paid_budget. */
   paidExhausted?: boolean;
 }
@@ -56,6 +58,7 @@ export interface DispatchInputs {
 export type Decision =
   | { kind: "dispatch"; agent: string; subject: string; inputs: DispatchInputs; reservedCalls: number }
   | { kind: "mark_lost"; runId: string }
+  | { kind: "close_epic"; epic: number; closedChildren: number[] }
   | { kind: "skip"; agent: string; reason: string };
 
 const TRUSTED = new Set(["OWNER", "COLLABORATOR", "MEMBER"]);
@@ -77,6 +80,56 @@ export function parseDependencies(body: string | null): number[] {
     for (const n of m[1].matchAll(/#(\d+)/g)) out.add(Number(n[1]));
   }
   return [...out];
+}
+
+/** Pure: parent epic issue numbers referenced by a standalone `Part of #N` (or `Part of: #N`) line in an issue body. */
+export function parseParentEpics(body: string | null): number[] {
+  if (!body) return [];
+  const out = new Set<number>();
+  for (const m of body.matchAll(/^\s*part\s+of\s*:?\s*#(\d+)\s*$/gim)) {
+    out.add(Number(m[1]));
+  }
+  return [...out];
+}
+
+export const MAX_EPIC_CLOSES_PER_TICK = 5;
+
+/** Pure: open issues labelled `epic` that have no other open issue referencing them via `Part of #N`. */
+export function epicsWithoutOpenChildren(openIssues: IssueInfo[]): IssueInfo[] {
+  const hasOpenChild = new Set<number>();
+  for (const i of openIssues) {
+    for (const p of parseParentEpics(i.body)) {
+      if (p !== i.number) hasOpenChild.add(p);
+    }
+  }
+  return openIssues.filter((i) => i.labels.includes("epic") && !hasOpenChild.has(i.number));
+}
+
+/**
+ * Pure: open epics ready to auto-close — zero open children and at least one closed child referencing `Part of #N`.
+ * Ordered by epic number, capped at MAX_EPIC_CLOSES_PER_TICK.
+ */
+export function closableEpics(
+  openIssues: IssueInfo[],
+  closedIssues: IssueInfo[],
+): { epic: number; closedChildren: number[] }[] {
+  const candidates = epicsWithoutOpenChildren(openIssues);
+  if (!candidates.length || !closedIssues.length) return [];
+  const closedByParent = new Map<number, number[]>();
+  for (const i of closedIssues) {
+    for (const p of parseParentEpics(i.body)) {
+      if (p === i.number) continue;
+      const list = closedByParent.get(p) ?? [];
+      list.push(i.number);
+      closedByParent.set(p, list);
+    }
+  }
+  const out: { epic: number; closedChildren: number[] }[] = [];
+  for (const epic of candidates) {
+    const closed = [...new Set(closedByParent.get(epic.number) ?? [])].sort((a, b) => a - b);
+    if (closed.length) out.push({ epic: epic.number, closedChildren: closed });
+  }
+  return out.sort((a, b) => a.epic - b.epic).slice(0, MAX_EPIC_CLOSES_PER_TICK);
 }
 
 export const OVERLOAD_RETRY_MIN = 60;
@@ -129,6 +182,7 @@ export function makeRunId(agent: string, subject: string, now: Date): string {
 }
 
 export function blockReason(i: IssueInfo, openNumbers: Set<number>): string | null {
+  if (i.labels.includes("epic")) return "epic";
   if (i.labels.includes("needs-human")) return "needs-human";
   if (!TRUSTED.has(i.authorAssociation) && !i.labels.includes("factory:accepted")) return "author-not-trusted";
   const open = parseDependencies(i.body).filter((n) => openNumbers.has(n));
@@ -192,6 +246,7 @@ export function candidateQueue(
   return state.openIssues
     .filter(
       (i) =>
+        !i.labels.includes("epic") &&
         (i.labels.includes("status:backlog") || (i.labels.includes("status:plan-review") && i.labels.includes("plan:approved"))) &&
         i.labels.some((l) => types.includes(l)),
     )
@@ -234,9 +289,10 @@ export function reviseCandidates(state: Pick<TickState, "openPRs" | "recentRuns"
 
 /** Pure: an open bug at priority 1 or 2 that no human is parked on; while one exists the builder waits (bugs_first). */
 export function urgentBugs(issues: IssueInfo[]): IssueInfo[] {
-  // A bug parked on a human (needs-human) is nothing an agent can act on, so it does not hold features back.
+  // A bug parked on a human (needs-human) or split into an epic is nothing an agent acts on directly.
   return issues.filter(
     (i) =>
+      !i.labels.includes("epic") &&
       i.labels.includes("bug") &&
       !i.labels.includes("needs-human") &&
       (i.labels.includes("priority:1") || i.labels.includes("priority:2")),
@@ -270,6 +326,10 @@ export function planTick(state: TickState, now: Date): Decision[] {
   }
   const busy = new Set(live.map((f) => f.agent));
   const recent = state.recentRuns ?? [];
+
+  for (const c of closableEpics(state.openIssues, state.closedIssues ?? [])) {
+    decisions.push({ kind: "close_epic", epic: c.epic, closedChildren: c.closedChildren });
+  }
 
   const dispatch = (agent: string, subject: string, issue: number | null, pr: number | null, phase: string): boolean => {
     if (busy.has(agent)) {

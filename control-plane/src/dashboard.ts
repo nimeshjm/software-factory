@@ -549,7 +549,7 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
         url, ...priField,
       });
     }
-    if (i.labels.includes("status:plan-review") && !i.labels.includes("plan:approved")) {
+    if (i.labels.includes("status:plan-review") && !i.labels.includes("plan:approved") && !i.labels.includes("epic")) {
       const c = edit(i.number, "--add-label plan:approved");
       add({
         kind: "plan-review", subject: `issue:${i.number}`, title: i.title,

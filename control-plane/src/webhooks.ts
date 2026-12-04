@@ -1,7 +1,8 @@
 import { dispatchRun } from "./dispatch";
 import { agentSpec, dailyPaidCap, dailyQuota, runPaidCap } from "./config";
+import { closeEpicIfOpen, listIssues } from "./github";
 import { sendEvent } from "./honeycomb";
-import { makeRunId } from "./preflight";
+import { makeRunId, parseParentEpics } from "./preflight";
 import { isPaused, loadPaidBudget, loadQuota, paidExhausted } from "./quota";
 import type { Env } from "./types";
 import { json, safeEqual, toHex } from "./util";
@@ -142,6 +143,39 @@ export function isDebounced(rows: { status: string; finished_at: string | null }
   });
 }
 
+/** Auto-close parent epics referenced by `Part of #N` when no other open child issues remain. */
+async function maybeCloseParentEpics(env: Env, payload: any, ctx: ExecutionContext): Promise<number[]> {
+  const childNumber = typeof payload.issue?.number === "number" ? payload.issue.number : null;
+  if (!childNumber) return [];
+  const parents = parseParentEpics(payload.issue?.body ?? null).filter((n) => n !== childNumber);
+  if (!parents.length) return [];
+  if (await isPaused(env)) return [];
+
+  const closedEpics: number[] = [];
+  try {
+    const openIssues = await listIssues(env, env.TARGET_REPO, { state: "open", maxPages: 5 });
+    for (const parent of parents) {
+      // Exclude the just-closed child in case GitHub's open-issues list still reflects pre-close state.
+      const hasRemainingOpenChild = openIssues.some(
+        (i) => i.number !== childNumber && i.number !== parent && parseParentEpics(i.body).includes(parent),
+      );
+      if (hasRemainingOpenChild) continue;
+      const closed = await closeEpicIfOpen(env, env.TARGET_REPO, parent, {
+        closedChildren: [childNumber],
+        trigger: "webhook",
+      });
+      if (closed) {
+        closedEpics.push(parent);
+        void sendEvent(env, { name: "epic.closed", epic_number: parent, trigger: "webhook", trigger_issue: childNumber }, ctx);
+      }
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    void sendEvent(env, { name: "webhook.decision", event: "issues", action: "close_epic", issue: childNumber, error: msg }, ctx);
+  }
+  return closedEpics;
+}
+
 export async function handleWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const body = await req.text();
   if (!(await verifySignature(env.GITHUB_WEBHOOK_SECRET, body, req.headers.get("x-hub-signature-256")))) {
@@ -165,6 +199,9 @@ export async function handleWebhook(req: Request, env: Env, ctx: ExecutionContex
   if (event === "pull_request" && (payload.action === "opened" || payload.action === "closed") && String(payload.repository?.full_name ?? "").toLowerCase() === env.TARGET_REPO.toLowerCase()) {
     const ev = payload.action === "opened" ? prOpenedEvent(payload) : prClosedEvent(payload);
     if (ev) void sendEvent(env, ev, ctx);
+  }
+  if (event === "issues" && payload.action === "closed" && String(payload.repository?.full_name ?? "").toLowerCase() === env.TARGET_REPO.toLowerCase()) {
+    await maybeCloseParentEpics(env, payload, ctx);
   }
   if (isDroppedSender(event, payload)) return json({ ignored: "bot sender" });
 

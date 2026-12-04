@@ -808,4 +808,18 @@ describe("entity folding, open PRs, run attribution & copyable commands", () => 
     expect(html).toContain('data-attn="you"');
     expect(html).toContain(`data-copy="gh issue edit 35 -R ${REPO} --add-label plan:approved"`);
   });
+
+  it("excludes epic issues from plan-review blocker cards and next.queue", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [
+          issue(115, ["enhancement", "status:plan-review", "plan:approved", "risk:high", "epic"]),
+          issue(104, ["enhancement", "status:backlog", "risk:low"]),
+        ],
+      }),
+    );
+    expect(d.blocked.some((b) => b.kind === "plan-review" && b.subject === "issue:115")).toBe(false);
+    const builderQueue = d.next.queue.find((q) => q.agent === "builder")!;
+    expect(builderQueue.items.map((x) => x.number)).toEqual([104]);
+  });
 });

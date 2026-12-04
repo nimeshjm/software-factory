@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { b64url, buildAppJwt, nextLink } from "../src/github";
+import { b64url, buildAppJwt, epicClosedLabels, nextLink } from "../src/github";
 
 function toPem(der: ArrayBuffer): string {
   const b64 = btoa(String.fromCharCode(...new Uint8Array(der)));
@@ -26,5 +26,22 @@ describe("app jwt", () => {
     expect(b64url("??>>")).toBe("Pz8-Pg");
     expect(nextLink('<https://a/x?page=2>; rel="next", <https://a/x?page=5>; rel="last"')).toBe("https://a/x?page=2");
     expect(nextLink(null)).toBeNull();
+  });
+  it("epicClosedLabels strips workflow/approval labels and ensures status:done", () => {
+    expect(
+      epicClosedLabels([
+        "epic",
+        "enhancement",
+        "status:plan-review",
+        "plan:approved",
+        "status:backlog",
+        "status:in-progress",
+        "status:in-review",
+        "priority:2",
+        "risk:high",
+        "size:L",
+      ]),
+    ).toEqual(["epic", "enhancement", "priority:2", "risk:high", "size:L", "status:done"]);
+    expect(epicClosedLabels(["epic", "status:done"])).toEqual(["epic", "status:done"]);
   });
 });

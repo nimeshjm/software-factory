@@ -191,3 +191,146 @@ describe("handleWebhook pr.closed", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("handleWebhook epic auto-close on issues closed", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function mockEnv(paused = false) {
+    return {
+      GITHUB_WEBHOOK_SECRET: "s",
+      HONEYCOMB_API_KEY: "k",
+      TARGET_REPO: "o/r",
+      DEPLOY_WORKFLOW_NAME: "d",
+      TARGET_DEFAULT_BRANCH: "main",
+      DB: {
+        prepare: (sql: string) => ({
+          bind: (...args: unknown[]) => ({
+            run: async () => ({ meta: { changes: 1 } }),
+            first: async () => {
+              if (sql.includes("FROM tokens")) return { token: "ghs_test", expires_at: "2099-01-01T00:00:00Z" };
+              if (sql.includes("FROM config") && args[0] === "paused") return { value: paused ? "1" : "0" };
+              return null;
+            },
+          }),
+          first: async () => (sql.includes("FROM config") ? { value: paused ? "1" : "0" } : null),
+        }),
+      },
+    } as never;
+  }
+
+  async function sendClosedIssue(
+    env: any,
+    issueObj: { number: number; body: string | null },
+    fetchMock: ReturnType<typeof vi.fn>,
+    opts: { sender?: string; repo?: string } = {},
+  ) {
+    vi.stubGlobal("fetch", fetchMock);
+    const body = JSON.stringify({
+      action: "closed",
+      repository: { full_name: opts.repo ?? "o/r" },
+      sender: { login: opts.sender ?? "software-factory-agent-bot[bot]" },
+      issue: issueObj,
+    });
+    const req = new Request("https://x/webhook", {
+      method: "POST",
+      body,
+      headers: {
+        "x-github-event": "issues",
+        "x-github-delivery": "d-epic",
+        "x-hub-signature-256": `sha256=${await hmacHex("s", body)}`,
+      },
+    });
+    return handleWebhook(req, env, { waitUntil() {} } as never);
+  }
+
+  it("closes parent epic on bot-closed last child (even if child still appears in open list)", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/repos/o/r/issues?state=open")) {
+        return new Response(
+          JSON.stringify([
+            { number: 115, title: "Epic", body: "desc", labels: [{ name: "epic" }, { name: "status:plan-review" }, { name: "plan:approved" }], state: "open" },
+            // Simulate GitHub read-replica lag still returning child #117 as open:
+            { number: 117, title: "Child 2", body: "Part of #115", labels: [{ name: "spike" }], state: "open" },
+          ]),
+        );
+      }
+      if (url.endsWith("/repos/o/r/issues/115") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            number: 115,
+            title: "Epic",
+            body: "desc",
+            labels: [{ name: "epic" }, { name: "enhancement" }, { name: "status:plan-review" }, { name: "plan:approved" }],
+            state: "open",
+          }),
+        );
+      }
+      return new Response("{}");
+    });
+
+    const res = await sendClosedIssue(mockEnv(), { number: 117, body: "Spike\n\nPart of #115" }, fetchMock);
+    expect(await res.json()).toEqual({ ignored: "bot sender" });
+
+    const commentCall = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith("/repos/o/r/issues/115/comments") && i?.method === "POST");
+    expect(commentCall).toBeDefined();
+    expect(JSON.parse(String(commentCall![1]!.body)).body).toContain("<!-- factory:epic-closed -->");
+    expect(JSON.parse(String(commentCall![1]!.body)).body).toContain("#117");
+
+    const patchCall = fetchMock.mock.calls.find(([u, i]) => String(u).endsWith("/repos/o/r/issues/115") && i?.method === "PATCH");
+    expect(patchCall).toBeDefined();
+    expect(JSON.parse(String(patchCall![1]!.body))).toEqual({
+      state: "closed",
+      state_reason: "completed",
+      labels: ["epic", "enhancement", "status:done"],
+    });
+
+    const hcCall = fetchMock.mock.calls.find(([u]) => String(u).includes("honeycomb.io"));
+    expect(hcCall).toBeDefined();
+    expect(JSON.parse(String(hcCall![1]!.body))).toMatchObject({
+      name: "epic.closed",
+      epic_number: 115,
+      trigger: "webhook",
+      trigger_issue: 117,
+    });
+  });
+
+  it("does not close parent epic when another child issue is still open", async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.includes("/repos/o/r/issues?state=open")) {
+        return new Response(
+          JSON.stringify([
+            { number: 115, title: "Epic", body: "desc", labels: [{ name: "epic" }], state: "open" },
+            { number: 118, title: "Child 3", body: "Part of #115", labels: [], state: "open" },
+          ]),
+        );
+      }
+      return new Response("{}");
+    });
+
+    await sendClosedIssue(mockEnv(), { number: 117, body: "Part of #115" }, fetchMock, { sender: "alice" });
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === "PATCH")).toBe(false);
+  });
+
+  it("does not close when parent lacks epic label or is already closed", async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/repos/o/r/issues?state=open")) {
+        return new Response(JSON.stringify([]));
+      }
+      if (url.endsWith("/repos/o/r/issues/115") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ number: 115, title: "Not epic", body: "", labels: [{ name: "enhancement" }], state: "open" }));
+      }
+      return new Response("{}");
+    });
+
+    await sendClosedIssue(mockEnv(), { number: 117, body: "Part of #115" }, fetchMock);
+    expect(fetchMock.mock.calls.some(([, i]) => i?.method === "PATCH")).toBe(false);
+  });
+
+  it("skips GitHub calls when closed issue has no Part of #N, when paused, or for another repo", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    await sendClosedIssue(mockEnv(), { number: 50, body: "Standalone issue" }, fetchMock);
+    await sendClosedIssue(mockEnv(true), { number: 117, body: "Part of #115" }, fetchMock);
+    await sendClosedIssue(mockEnv(), { number: 117, body: "Part of #115" }, fetchMock, { repo: "other/repo" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

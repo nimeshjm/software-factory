@@ -24,7 +24,7 @@ npx wrangler deploy
 
 After the first manual deploy, CI redeploys automatically: the `deploy-control-plane` job in `.github/workflows/ci.yml` runs on a push to `main` that changes `control-plane/**` or `ci.yml` (other pushes skip it), once the control-plane tests and lint jobs pass, applies D1 migrations with `--remote`, then runs `wrangler deploy`. It needs the repo secrets `CLOUDFLARE_API_TOKEN` (API token with Workers Scripts: Edit and D1: Edit on the account) and `CLOUDFLARE_ACCOUNT_ID`; without them the job logs a warning and skips. Secrets set with `wrangler secret put` are not touched by a deploy.
 
-The GitHub App must be installed on both `<owner>/<target>` (read issues/PRs) and `<owner>/<factory>` (Actions: write).
+The GitHub App must be installed on both `<owner>/<target>` (Issues: write, Pull requests: read) and `<owner>/<factory>` (Actions: write).
 
 Register the webhook on the target repo (or configure it on the App):
 
@@ -102,9 +102,10 @@ Decision kinds in `last_tick.decisions`:
 
 - `dispatch`: an agent was started; `subject` is `issue:N` for triage, builder and bug-fixer, `dependabot` for the hourly review (the PR number travels in the inputs), or the date for the incident responder.
 - `mark_lost`: a run exceeded its timeout plus grace without reporting `finished`; its reservation is released and the ledger marks it `lost`.
+- `close_epic`: an open `epic` issue whose `Part of #N` child issues are all closed was auto-closed (`status:done`, `<!-- factory:epic-closed -->` comment); also triggered immediately on `issues` `closed` webhooks when the last open child closes.
 - `skip`: the agent was considered and not started. `reason` is one of `in_flight` (that agent already has a run), `no_spec`, `quota`, `backpressure` (open factory PRs at `MAX_OPEN_FACTORY_PRS`), `bugs_first` (a priority 1 or 2 bug without `needs-human` is open, so the builder waits; a bug parked on a human does not block features), or `no_eligible_feature (...)` / `no_eligible_bug (...)` listing every candidate with why it was passed over: `has-open-pr`, `needs-human`, `author-not-trusted` (author is not a collaborator and the issue lacks `factory:accepted`), `blocked-by:#N` (an open `Depends on` issue), `awaiting-risk` (neither `risk:low` nor `risk:high`), `retry-after:<time>` (its last run failed; retried 60 minutes after one failure, 180 after two), or `failure-cap:<time>` (3 failed runs in 24 h; no retry until 24 h after the oldest, or dispatch it by hand). Failures are the ledger's `failed`, `timeout` and `lost` runs since the subject's last `success`. The list is capped at 10 entries with `+N more`.
 
-Candidates for the bug-fixer and builder are open issues of the right type labelled `status:backlog`, plus those labelled `status:plan-review` and `plan:approved` (a human approved the plan, so the agent resumes with phase `""`). A `risk:high` feature is dispatched without `plan:approved`; the pipeline stops after the plan.
+Candidates for the bug-fixer and builder are open non-`epic` issues of the right type labelled `status:backlog`, plus those labelled `status:plan-review` and `plan:approved` (a human approved the plan, so the agent resumes with phase `""`). A `risk:high` feature is dispatched without `plan:approved`; the pipeline stops after the plan.
 
 Revise candidates (`preflight.reviseCandidates`) are open factory PRs (head `feat/N-*` or `fix/N-*`) labelled `revise:requested` and not `revise:attempted`; `feat` goes to the builder, `fix` to the bug-fixer. The first one without a backoff is dispatched before the agent's issue candidates, ignoring `backpressure` and `bugs_first`, with subject `revise:N` and inputs `issue=N`, `pr=<PR>`, `phase=revise`; its failure backoff is keyed on `revise:N`, and a dispatched revise makes that agent's normal candidate skip `in_flight` for the tick.
 
