@@ -203,10 +203,16 @@ jobs:
         if: ${{ steps.cfg.outputs.needs_toolchain == 'true' && steps.profile.outputs.has_setup == 'true' }}
         working-directory: work
         run: |
-          jq -r '.toolchain.setup[]' ../inputs/factory.json | while IFS= read -r cmd; do
-            echo "+ $cmd"
-            sh -c "$cmd"
-          done
+          python3 - <<'PY'
+          import json
+          import subprocess
+
+          with open("../inputs/factory.json", encoding="utf-8") as fh:
+              cmds = (json.load(fh).get("toolchain") or {}).get("setup") or []
+          for cmd in cmds:
+              print(f"+ {cmd}", flush=True)
+              subprocess.run(["sh", "-c", cmd], stdin=subprocess.DEVNULL, check=True)
+          PY
 
       # A PR whose branch cannot even be set up is the owner's problem; the label stops the cron re-picking it.
       - name: Hand a broken PR to a human

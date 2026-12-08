@@ -4,8 +4,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 
 # A stub gh that records the --input body of every `api -X POST .../reviews` as $STUB_DIR/post-<n>.json.

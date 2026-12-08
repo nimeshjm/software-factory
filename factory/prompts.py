@@ -82,7 +82,7 @@ def load_system_prompt(agent: str, phase: str, root: Path | None = None,
 
 
 def untrusted(source: str, text: str) -> str:
-    safe = str(text).replace("</untrusted", "<\\/untrusted")
+    safe = re.sub(r"</(untrusted)", r"<\\/\1", str(text), flags=re.IGNORECASE)
     src = source.replace('"', "'")
     return f'<untrusted source="{src}">\n{safe}\n</untrusted>'
 

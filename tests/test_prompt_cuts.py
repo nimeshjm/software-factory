@@ -1,6 +1,6 @@
 import json
 
-from factory.prompts import PLAN_MARKER, build_task_message
+from factory.prompts import PLAN_MARKER, build_task_message, untrusted
 
 FACTORY = {"dark_paths": ["docs/**"], "limits": {"max_diff_lines": 300}, "protected": {"paths": ["migrations/**"]},
            "risk": {"high_paths": ["x"]}, "secrets": {"names": ["S"]}, "honeycomb": {"enabled": True}}
@@ -44,3 +44,13 @@ def test_plan_comment_skipped_when_plan_md_is_attached(tmp_path):
     msg = build_task_message(d, "builder", "implement", extra_dirs=[out])
     assert msg.count("PLANTEXT") == 1 and '<artifact name="plan.md">' in msg
     assert "a human note" in msg
+
+
+def test_untrusted_escapes_closing_tag_case_insensitively():
+    out = untrusted("issue #1", "a </untrusted> b </UNTRUSTED> c </UnTrUsTeD> d")
+    assert out.startswith('<untrusted source="issue #1">\n')
+    assert out.endswith("\n</untrusted>")
+    assert out.lower().count("</untrusted") == 1
+    assert "<\\/untrusted>" in out
+    assert "<\\/UNTRUSTED>" in out
+    assert "<\\/UnTrUsTeD>" in out
