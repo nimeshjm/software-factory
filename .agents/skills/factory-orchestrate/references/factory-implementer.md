@@ -24,7 +24,7 @@ uv run pytest -q
 # or, when running offline/sandboxed:
 .venv/bin/pytest -q
 
-cd control-plane && npm test && npx tsc --noEmit && npx wrangler deploy --dry-run
+cd control-plane && npm test && npx tsc --noEmit && XDG_CONFIG_HOME=/tmp npx wrangler deploy --dry-run
 actionlint && shellcheck -x scripts/*.sh && scripts/check-config-sync.sh
 ```
 

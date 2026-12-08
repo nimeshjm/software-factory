@@ -53,6 +53,6 @@
 ## Verification Commands
 
 - **Python harness:** `uv run pytest -q` (offline/sandboxed: `.venv/bin/pytest -q`)
-- **Control plane:** `cd control-plane && npm test && npx tsc --noEmit && npx wrangler deploy --dry-run`
+- **Control plane:** `cd control-plane && npm test && npx tsc --noEmit && XDG_CONFIG_HOME=/tmp npx wrangler deploy --dry-run`
 - **Lint & config sync:** `actionlint && shellcheck -x scripts/*.sh && scripts/check-config-sync.sh`
 - Run the **`verify-all`** skill for the complete CI matrix (target profiles, context size, prompt lint, and `.agents/` checks).

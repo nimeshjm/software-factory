@@ -13,15 +13,15 @@ Run the complete local verification suite matching `.github/workflows/ci.yml` pl
 uv run pytest -q
 ```
 
-- When running offline or sandboxed without `uv sync`, run `.venv/bin/pytest -q` (some network/socket tests may require non-sandboxed execution; `tests/test_no_target_leaks.py` always runs offline).
+- When running offline or sandboxed without `uv sync`, run `.venv/bin/pytest -q`.
 
 ## 2. Control plane
 
 ```sh
-cd control-plane && npm test && npx tsc --noEmit && npx wrangler deploy --dry-run
+cd control-plane && npm test && npx tsc --noEmit && XDG_CONFIG_HOME=/tmp npx wrangler deploy --dry-run
 ```
 
-- Note: `.github/workflows/ci.yml` runs `npm test` and `npx tsc --noEmit`; adding `npx wrangler deploy --dry-run` verifies Worker bundling locally without deploying.
+- Note: `.github/workflows/ci.yml` runs `npm test` and `npx tsc --noEmit`; adding `XDG_CONFIG_HOME=/tmp npx wrangler deploy --dry-run` verifies Worker bundling locally without deploying (and keeps Wrangler config/logs in `/tmp` so it runs cleanly inside the sandbox).
 
 ## 3. Lint & config sync
 
