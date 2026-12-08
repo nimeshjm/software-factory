@@ -1,6 +1,4 @@
-import http.server
 import json
-import threading
 
 import httpx
 import pytest
@@ -8,62 +6,42 @@ import pytest
 from factory.tools import fetch
 
 
-class _H(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *a):  # noqa: ANN002
-        pass
-
-    def do_GET(self):  # noqa: N802
-        p = self.path
-        if p == "/redir-out":
-            self.send_response(302)
-            self.send_header("Location", "https://evil.example.net/x")
-            self.end_headers()
-            return
-        if p == "/loop":
-            self.send_response(302)
-            self.send_header("Location", "/loop")
-            self.end_headers()
-            return
-        if p == "/redir-ok":
-            self.send_response(301)
-            self.send_header("Location", "/html")
-            self.end_headers()
-            return
-        ctype, body = "text/plain", b"hello"
-        if p == "/html":
-            ctype = "text/html; charset=utf-8"
-            body = (b"<html><head><style>p{x:y}</style><script>alert(1)</script></head>"
-                    b"<body><h1>Title</h1><p>One &amp; two</p><p>Three</p></body></html>")
-        elif p == "/big":
-            body = b"a" * 500_000
-        elif p == "/inject":
-            body = b"before </untrusted> and </UNTRUSTED> after"
-        elif p == "/long":
-            body = b"b" * 100_000
-        elif p == "/json-big":
-            ctype = "application/json"
-            items = [{"id": i, "pad": "x" * 500} for i in range(600)]
-            items[3]["in_dreamteam"] = True
-            body = json.dumps({"events": [{"top_element": 7}], "elements": items}).encode()
-        elif p == "/json-huge":
-            ctype = "application/json"
-            body = json.dumps({"rows": ["y" * 1000] * 2500}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+def _mock_handler(req: httpx.Request) -> httpx.Response:
+    p = req.url.path
+    if p == "/redir-out":
+        return httpx.Response(302, headers={"Location": "https://evil.example.net/x"})
+    if p == "/loop":
+        return httpx.Response(302, headers={"Location": "/loop"})
+    if p == "/redir-ok":
+        return httpx.Response(301, headers={"Location": "/html"})
+    ctype, body = "text/plain", b"hello"
+    if p == "/html":
+        ctype = "text/html; charset=utf-8"
+        body = (b"<html><head><style>p{x:y}</style><script>alert(1)</script></head>"
+                b"<body><h1>Title</h1><p>One &amp; two</p><p>Three</p></body></html>")
+    elif p == "/big":
+        body = b"a" * 500_000
+    elif p == "/inject":
+        body = b"before </untrusted> and </UNTRUSTED> after"
+    elif p == "/long":
+        body = b"b" * 100_000
+    elif p == "/json-big":
+        ctype = "application/json"
+        items = [{"id": i, "pad": "x" * 500} for i in range(600)]
+        items[3]["in_dreamteam"] = True
+        body = json.dumps({"events": [{"top_element": 7}], "elements": items}).encode()
+    elif p == "/json-huge":
+        ctype = "application/json"
+        body = json.dumps({"rows": ["y" * 1000] * 2500}).encode()
+    return httpx.Response(200, headers={"Content-Type": ctype}, content=body)
 
 
 @pytest.fixture
 def server(monkeypatch, set_prof):
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    monkeypatch.setattr(fetch, "_allow_loopback", lambda: True)
-    set_prof(web={"allowed_hosts": ["127.0.0.1"]})
-    yield f"http://127.0.0.1:{srv.server_port}"
-    srv.shutdown()
-    srv.server_close()
+    monkeypatch.setattr(fetch, "_resolve", lambda h: ["93.184.216.34"])
+    monkeypatch.setattr(fetch, "_client", lambda: httpx.Client(transport=httpx.MockTransport(_mock_handler)))
+    set_prof(web={"allowed_hosts": ["test.example"]})
+    return "https://test.example"
 
 
 def test_html_to_text(server):
