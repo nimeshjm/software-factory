@@ -1,10 +1,7 @@
 """scripts/lib.sh gh_retry / create_pr: transient GitHub failures are retried, others are not."""
 import os
 import subprocess
-import sys
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -101,3 +98,15 @@ def test_create_pr_non_transient_fails_at_once(tmp_path):
                     STUB_WATCH="pr create", STUB_FAILS="9", STUB_ERR="GraphQL: No commits between main and fix/1-x (createPullRequest)")
     assert p.returncode == 1
     assert calls.count("pr create --title t") == 1
+
+
+def test_filter_labels_blocks_human_and_pipeline_only_labels(tmp_path):
+    payload = (
+        '["bug","status:backlog","risk:low","unknown-label",'
+        '"plan:approved","factory:accepted","ci-fix:attempted",'
+        '"autonomy:dark","autonomy:lit",'
+        '"revise:requested","revise:attempted","merge:blocked"]'
+    )
+    p, _ = _run(tmp_path, f"printf '%s' '{payload}' | filter_labels")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.splitlines() == ["bug", "risk:low", "status:backlog"]

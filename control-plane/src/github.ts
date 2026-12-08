@@ -197,7 +197,6 @@ export async function listIssues(
   env: Env,
   repo: string,
   opts: {
-    labels?: string[];
     state?: "open" | "closed" | "all";
     sort?: "created" | "updated" | "comments";
     direction?: "asc" | "desc";
@@ -207,7 +206,6 @@ export async function listIssues(
   } = {},
 ): Promise<GhIssue[]> {
   const q = new URLSearchParams({ state: opts.state ?? "open", per_page: "100" });
-  if (opts.labels?.length) q.set("labels", opts.labels.join(","));
   if (opts.sort) q.set("sort", opts.sort);
   if (opts.direction) q.set("direction", opts.direction);
   if (opts.since) q.set("since", opts.since);

@@ -1,5 +1,4 @@
 """Older tool results are cut to a preview while the most recent ones and research evidence stay whole."""
-import json
 
 from strands import Agent
 

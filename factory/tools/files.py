@@ -179,30 +179,4 @@ def edit_file(
     return _err("command must be create, str_replace or insert")
 
 
-def simulate_edit(current: str | None, command: str, args: dict) -> str | None:
-    """Pure helper used by the tool guard to preview the result of an edit. None if not computable."""
-    cmd = (command or "").strip()
-    if cmd == "create":
-        return args.get("file_text", "")
-    if current is None:
-        return None
-    if cmd == "str_replace":
-        old = args.get("old_str", "")
-        if not old or current.count(old) != 1:
-            return None
-        return current.replace(old, args.get("new_str", ""), 1)
-    if cmd == "insert":
-        lines = current.splitlines(keepends=True)
-        n = int(args.get("insert_line", 0) or 0)
-        if n < 0 or n > len(lines):
-            return None
-        ins = args.get("insert_text", "")
-        ins = ins if ins.endswith("\n") else ins + "\n"
-        if n > 0 and lines and not lines[n - 1].endswith("\n"):
-            lines[n - 1] += "\n"
-        lines.insert(n, ins)
-        return "".join(lines)
-    return None
-
-
-__all__ = ["read_file", "list_files", "search_files", "edit_file", "simulate_edit"]
+__all__ = ["read_file", "list_files", "search_files", "edit_file"]

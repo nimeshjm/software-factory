@@ -67,7 +67,7 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
   - `gemini.py` is the Gemini model. It retries 503s and falls back to the next model on a daily-quota 429.
   - `guards/` holds the tool, quota, latency, context and output guards, plus `tool_log.py`, which records every tool call.
   - `tools/` holds the workspace-scoped file, shell, checks and git tools, plus Honeycomb, `fetch.py` and `web_search.py`.
-  - `policy/` covers autonomy, merge, the author gate and `findings.py` (the spike checks).
+  - `policy/` covers autonomy, merge, slugs, plan gating, review reuse and `findings.py` (the spike checks).
   - `schemas/` holds the proposal models and the `TargetProfile`.
   - `prompts.py` renders `{{target_profile}}`.
 - `agents/` system prompts per agent and phase, plus the split review template.

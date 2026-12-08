@@ -1,4 +1,4 @@
-from factory.policy import author_gate, classify_autonomy, merge_policy, parse_depends_on, slug
+from factory.policy import classify_autonomy, merge_policy, slug
 
 
 def test_classify(factory_cfg):
@@ -106,22 +106,10 @@ def test_dependabot(factory_cfg):
     assert not merge_policy(pr3, factory_cfg2, None, True, "cron").merge
 
 
-def test_author_gate():
-    assert author_gate("OWNER", []) and author_gate("collaborator", [])
-    assert not author_gate("NONE", []) and not author_gate(None, None)
-    assert author_gate("NONE", ["factory:accepted"])
-
-
 def test_slug():
     assert slug("Add /status endpoint (gated)!") == "add-status-endpoint-gated"
     assert slug("   ") == "change" and slug("!!!") == "change"
     assert len(slug("word " * 30)) <= 40 and not slug("word " * 30).endswith("-")
-
-
-def test_parse_depends_on():
-    assert parse_depends_on("x\nDepends on #12, #13 and #12\nfoo #99") == [12, 13]
-    assert parse_depends_on("depends on #4\nDepends On #5") == [4, 5]
-    assert parse_depends_on(None) == [] and parse_depends_on("see #3") == []
 
 
 def test_policy_cli_and_validate_cli(tmp_path, capsys):

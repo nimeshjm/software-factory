@@ -115,7 +115,7 @@ def test_profile_rules_apply_in_run(tmp_path, ws, monkeypatch):
     assert any(e["rule"] == "profile_command" for e in res["guard_events"]), res
 
 
-def test_context_oversize_stops_before_model(tmp_path, ws, monkeypatch):
+def test_context_oversize_stops_before_model(tmp_path, ws):
     inputs = _inputs(tmp_path, {"limits": {"max_context_chars": 1000}})
     (inputs / "context" / "docs").mkdir(parents=True)
     (inputs / "context" / "AGENTS.md").write_text("a" * 700)

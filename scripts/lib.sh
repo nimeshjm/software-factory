@@ -19,7 +19,7 @@ REVIEW_MARKER='<!-- factory:review -->'
 VERIFY_MARKER='<!-- factory:verify -->'
 
 # Labels that only a human (or a deterministic post-step) may set. Agent proposals can never add them.
-HUMAN_ONLY_LABELS='["plan:approved","factory:accepted","ci-fix:attempted","autonomy:dark","autonomy:lit"]'
+HUMAN_ONLY_LABELS='["plan:approved","factory:accepted","ci-fix:attempted","autonomy:dark","autonomy:lit","revise:requested","revise:attempted","merge:blocked"]'
 
 log() { printf '%s\n' "$*" >&2; }
 warn() { printf '::warning::%s\n' "$*" >&2; }

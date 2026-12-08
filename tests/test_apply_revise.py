@@ -4,8 +4,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parent.parent
 
 # A stub gh: every call is appended to $STUB_LOG; `pr view` answers isDraft and `pr comment` copies its body file.
