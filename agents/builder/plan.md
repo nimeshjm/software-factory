@@ -66,10 +66,20 @@ Every non-spike story MUST fit `size:S`: at most `limits.max_plan_files` files (
 ## What to do
 1. Re-read the acceptance criteria in the research. Every criterion must map to at least one step and one
    test.
-2. Check whether the story fits `size:S` (at most `limits.max_plan_files` files, default 3, and under ~100 changed lines). If it does not fit (and is not a spike):
-   - Propose 2 to 10 `size:S` vertical-slice child issues in `split_issues`, ordered with prerequisites first.
-   - Each child has `title` (imperative, under 80 chars), `labels` including `size:S` (and type/priority/risk), and `body` with Context, Acceptance criteria (checklist), Out of scope, and `Depends on` (`{child:K}` 1-based for sibling dependencies, `#N`, or `none`).
-   - Set `files: []`, `steps: []`, `needs_human: false` (unless a step-8 `needs_human` condition applies), and summarize the split in `plan_md`. The pipeline turns the parent into an `epic` and creates the children; any child that still exceeds `size:S` when planned splits further (up to depth 3).
+2. Check whether the story actually fits `size:S` (at most `limits.max_plan_files` files, default 3, and under
+   ~100 changed lines, single vertical slice) — even if the issue already carries `size:S`. If it does not fit
+   (and is not a spike):
+   - If the issue body has `<!-- factory:split-depth 3 -->` (or higher), do NOT split further: set
+     `needs_human: true`, `files: []`, `steps: []`, `split_issues: []`, and explain in `risk_notes` why manual
+     breakdown is required.
+   - Otherwise, propose 2 to 10 `size:S` vertical-slice child issues in `split_issues`, ordered with
+     prerequisites first.
+   - Each child has `title` (imperative, under 80 chars), `labels` including `size:S` (and type/priority/risk),
+     and `body` with Context, refined crisp/testable Acceptance criteria (checklist), Out of scope, and
+     `Depends on` (`{child:K}` 1-based for sibling dependencies, `#N`, or `none`).
+   - Set `files: []`, `steps: []`, `needs_human: false` (unless a step-8 `needs_human` condition applies), and
+     summarize the split in `plan_md`. The pipeline turns the parent into an `epic` and creates the children;
+     any child that still exceeds `size:S` when planned splits further (up to depth 3).
 3. Otherwise (fits `size:S`), write at most 10 steps, each one imperative sentence naming the file and the change. Tests come with the step they cover. Order so the checks pass after every step.
 4. List the exact files to be touched (`files`), including new and deleted ones. The merge policy requires the final
    diff to be a subset of this list, so include every file you will need (tests, docs, fixtures) and

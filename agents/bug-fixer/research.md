@@ -78,7 +78,10 @@ your notes.
 5. Separate symptom from root cause: ask "why" until the cause is a wrong rule, wrong assumption or missing
    case in code. State the root cause in one sentence and the evidence for it.
 6. Record blast radius: callers of the function you expect to change (flag more than 5), other call sites
-   with the same flaw, existing tests that encode the wrong behaviour.
+   with the same flaw, existing tests that encode the wrong behaviour. Compare total files to touch (regression
+   test + fix + sibling call sites) and rough changed lines against `size:S` (`limits.max_plan_files` in the
+   Target profile, default 3, and ~100 changed lines); when larger, note the estimated scope and 2+ vertical-slice
+   split boundaries under `Files to change` so the planner can split via `split_issues`.
 7. External APIs, pages and response shapes: when a criterion, the spec or the files to change will name or
    type an endpoint, a URL or a response body, fetch it (`fetch_url`, within the Web research caps and hosts)
    and record an evidence block like a spike's: the exact URL, HTTP status, the key tree copied from the

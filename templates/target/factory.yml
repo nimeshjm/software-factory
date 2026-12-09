@@ -19,6 +19,8 @@ dark_dependency_bumps: false
 limits:
   max_diff_lines: 300
   max_diff_files: 8
+  # Max files (including deletions) per size:S implementation plan; larger plans must split into size:S child issues.
+  max_plan_files: 3
   # Total size of the context files (AGENTS.md, .agents/*.md, docs/product-spec.md) inlined into every prompt.
   # A run stops before any model call (stop_reason context_oversize) when they exceed it: trim the docs, do not raise this.
   max_context_chars: 60000
@@ -32,8 +34,9 @@ amigos:
   testing: []               # guards coherence: answers "Questions for the human", owns the smoke checks
 
 # The architect step is visible before any non-trivial run: an issue carrying any of these labels stops
-# after the plan comment (status:plan-review) until a human adds plan:approved. Add size:L or size:M to
-# review more plans; a plan whose needs_human is true always waits.
+# after the plan comment (status:plan-review) until a human adds plan:approved. Add labels (e.g. feature) to
+# review more plans; size:M/size:L items are split into size:S children before implementation, and a plan whose
+# needs_human is true always waits.
 plan_review:
   hold_on: ["risk:high"]
 

@@ -192,10 +192,28 @@ export function blockReason(i: IssueInfo, openNumbers: Set<number>): string | nu
 
 export const BUILDER_TYPES = ["feature", "enhancement"];
 export const BUG_TYPES = ["bug"];
+export const WORK_TYPES = ["feature", "enhancement", "bug", "chore", "performance"];
+export const OVERSIZE_LABELS = ["size:M", "size:L"];
+export const TRIAGE_REFINEMENT_COOLDOWN_MIN = 60;
+
+export function hasOversize(labels: string[]): boolean {
+  return labels.some((l) => OVERSIZE_LABELS.includes(l));
+}
+
+export function hasSize(labels: string[]): boolean {
+  return labels.includes("size:S") || hasOversize(labels);
+}
 
 /** An issue in the tick's candidate order with the reason it would be passed over (null = dispatchable). */
 export interface Candidate {
   issue: IssueInfo;
+  reason: string | null;
+}
+
+/** An issue in the triage tick order (unlabeled first, then oversized or unsized refinement candidates). */
+export interface TriageCandidate {
+  number: number;
+  kind: "unlabeled" | "needs-split" | "awaiting-size";
   reason: string | null;
 }
 
@@ -253,11 +271,83 @@ export function candidateQueue(
     .sort((a, b) => priorityOf(a.labels) - priorityOf(b.labels) || a.number - b.number)
     .map((issue) => {
       let reason: string | null = hasPR(issue.number) ? "has-open-pr" : blockReason(issue, openNumbers);
+      const isSpike = issue.labels.includes("spike");
+      if (reason === null && !isSpike && hasOversize(issue.labels)) reason = "needs-split";
       // risk:high is dispatched too: the pipeline stops after the plan and parks the issue in status:plan-review.
       if (builder && reason === null && !issue.labels.includes("risk:low") && !issue.labels.includes("risk:high")) reason = "awaiting-risk";
+      if (reason === null && !isSpike && !issue.labels.includes("size:S")) reason = "awaiting-size";
       if (reason === null) reason = failureBackoff(`issue:${issue.number}`, state.recentRuns ?? [], now);
       return { issue, reason };
     });
+}
+
+/**
+ * Pure: triage candidates in dispatch order — unlabeled issues first (lowest number first), then trusted
+ * non-epic/non-spike/non-needs-human backlog items needing split (`size:M`/`size:L`) or sizing (`awaiting-size`).
+ */
+export function triageCandidates(
+  state: Pick<TickState, "openIssues" | "openPRs" | "recentRuns" | "unlabeledIssues">,
+  now: Date,
+): TriageCandidate[] {
+  const recent = state.recentRuns ?? [];
+  const unlabeledNums = new Set<number>(state.unlabeledIssues);
+  for (const i of state.openIssues) {
+    if (i.labels.length === 0) unlabeledNums.add(i.number);
+  }
+  const out: TriageCandidate[] = [];
+  for (const n of [...unlabeledNums].sort((a, b) => a - b)) {
+    out.push({
+      number: n,
+      kind: "unlabeled",
+      reason: failureBackoff(`issue:${n}`, recent, now),
+    });
+  }
+
+  const hasPR = (n: number) => state.openPRs.some((p) => prReferences(p, n));
+  const nowMs = now.getTime();
+  const refinement: { issue: IssueInfo; kind: "needs-split" | "awaiting-size" }[] = [];
+  for (const i of state.openIssues) {
+    if (unlabeledNums.has(i.number)) continue;
+    const labels = i.labels;
+    if (
+      labels.includes("epic") ||
+      labels.includes("needs-human") ||
+      labels.includes("spike") ||
+      labels.includes("status:in-progress") ||
+      labels.includes("status:in-review") ||
+      labels.includes("status:done")
+    ) {
+      continue;
+    }
+    if (!TRUSTED.has(i.authorAssociation) && !labels.includes("factory:accepted")) continue;
+    if (hasPR(i.number)) continue;
+
+    const hasStatus = labels.some((l) => l.startsWith("status:"));
+    const readyStatus = labels.includes("status:backlog") || (labels.includes("status:plan-review") && labels.includes("plan:approved"));
+    if (hasOversize(labels) && (!hasStatus || readyStatus)) {
+      refinement.push({ issue: i, kind: "needs-split" });
+    } else if (!hasSize(labels) && readyStatus && labels.some((l) => WORK_TYPES.includes(l))) {
+      refinement.push({ issue: i, kind: "awaiting-size" });
+    }
+  }
+
+  refinement.sort((a, b) => priorityOf(a.issue.labels) - priorityOf(b.issue.labels) || a.issue.number - b.issue.number);
+  for (const r of refinement) {
+    const subject = `issue:${r.issue.number}`;
+    let reason = failureBackoff(subject, recent, now);
+    if (reason === null) {
+      const recentTriage = recent.some(
+        (run) =>
+          run.agent === "triage" &&
+          run.subject === subject &&
+          run.status !== "denied" &&
+          nowMs - Date.parse(run.dispatchedAt) < TRIAGE_REFINEMENT_COOLDOWN_MIN * 60_000,
+      );
+      if (recentTriage) reason = "triage-cooldown";
+    }
+    out.push({ number: r.issue.number, kind: r.kind, reason });
+  }
+  return out;
 }
 
 /** An open factory PR waiting for its one revise run, with the reason it would be passed over (null = dispatchable). */
@@ -398,10 +488,11 @@ export function planTick(state: TickState, now: Date): Decision[] {
   const overloaded = overloadedReviews(state, now);
   if (overloaded.length) dispatch("reviewer", `pr:${overloaded[0]}`, null, overloaded[0], "review");
 
-  // triage sweep
-  if (state.unlabeledIssues.length) {
-    const n = [...state.unlabeledIssues].sort((a, b) => a - b)[0];
-    dispatch("triage", `issue:${n}`, n, null, "triage");
+  // triage sweep and size:S refinement
+  const triages = triageCandidates(state, now);
+  const nextTriage = triages.find((c) => c.reason === null);
+  if (nextTriage) {
+    dispatch("triage", `issue:${nextTriage.number}`, nextTriage.number, null, "triage");
   }
 
   // Walk the candidate order until the first dispatchable issue; everything before it is reported as blocked.

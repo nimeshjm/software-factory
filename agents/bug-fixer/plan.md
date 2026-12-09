@@ -58,7 +58,16 @@ Every bug fix MUST fit `size:S`: at most `limits.max_plan_files` files (default 
    data repair), or when the fix touches the risk paths or keywords in the Target profile, breaks a
    never_do rule, touches a protected path, `.github/**`, or requires regenerating files the conventions
    say a human must produce. Put a one-line manual remedy for the human in `risk_notes`.
-3. Otherwise, if the fix exceeds `size:S` (more than `limits.max_plan_files` files, default 3, or over ~100 changed lines), propose 2 to 10 `size:S` child issues in `split_issues` (each with `title`, `body` including `Depends on` using `{child:K}`, `#N`, or `none`, and `labels` including `size:S`), set `files: []`, `steps: []`, `needs_human: false`, and summarize the split in `plan_md`. Otherwise plan at most 8 steps in this order:
+3. Otherwise, check whether the fix actually fits `size:S` (at most `limits.max_plan_files` files, default 3,
+   and under ~100 changed lines) — even if the issue already carries `size:S`. If it exceeds `size:S`:
+   - If the issue body has `<!-- factory:split-depth 3 -->` (or higher), do NOT split further: set
+     `needs_human: true`, `files: []`, `steps: []`, `split_issues: []`, and explain in `risk_notes` why manual
+     breakdown is required.
+   - Otherwise, propose 2 to 10 `size:S` child issues in `split_issues` (each with `title`, `body` refining crisp
+     testable Acceptance criteria, Out of scope, and `Depends on` using `{child:K}`, `#N`, or `none`, and `labels`
+     including `size:S`), set `files: []`, `steps: []`, `needs_human: false`, and summarize the split in
+     `plan_md`.
+   Otherwise plan at most 8 steps in this order:
    a. Add a regression test that reproduces the bug and fails for the stated reason (name the test file, the
       input, the assertion).
    b. Fix the root cause at the smallest scope; name file and function.

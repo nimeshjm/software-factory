@@ -116,14 +116,14 @@ describe("buildDashboard", () => {
         openIssues: [
           issue(50, ["feature", "status:in-progress", "risk:low"]),
           issue(60, ["feature", "status:in-review"]),
-          issue(116, ["feature", "status:plan-review", "risk:high"]),
-          issue(117, ["feature", "status:backlog", "needs-human", "risk:low"]),
-          issue(100, ["feature", "status:backlog"]),
-          issue(101, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" }),
-          issue(102, ["feature", "status:backlog", "risk:low"], { body: "Depends on #116" }),
-          issue(119, ["bug", "status:backlog", "priority:2", "needs-human"]),
-          issue(125, ["bug", "status:backlog", "priority:2"]),
-          issue(130, ["feature", "status:backlog", "risk:low"]),
+          issue(116, ["feature", "status:plan-review", "risk:high", "size:S"]),
+          issue(117, ["feature", "status:backlog", "needs-human", "risk:low", "size:S"]),
+          issue(100, ["feature", "status:backlog", "size:S"]),
+          issue(101, ["feature", "status:backlog", "risk:low", "size:S"], { authorAssociation: "NONE" }),
+          issue(102, ["feature", "status:backlog", "risk:low", "size:S"], { body: "Depends on #116" }),
+          issue(119, ["bug", "status:backlog", "priority:2", "size:S", "needs-human"]),
+          issue(125, ["bug", "status:backlog", "priority:2", "size:S"]),
+          issue(130, ["feature", "status:backlog", "risk:low", "size:S"]),
         ],
         openPRs: [pr(88, "dependabot/npm_and_yarn/vitest", { author: "dependabot[bot]", labels: ["autonomy:lit"] }), pr(99, "fix/9-x", { labels: ["needs-human"] }), pr(98, "feat/4-y", { labels: ["needs-human", "revise:attempted"] })],
       }),
@@ -165,7 +165,7 @@ describe("buildDashboard", () => {
   });
 
   it("a failed builder run puts the issue in backoff, then at the cap", () => {
-    const openIssues = [issue(107, ["feature", "status:backlog", "risk:low"])];
+    const openIssues = [issue(107, ["feature", "status:backlog", "risk:low", "size:S"])];
     const fail = (id: string, at: string) => run({ id, subject: "issue:107", status: "failed", dispatched_at: at });
     const one = buildDashboard(input({ openIssues, runs: [fail("a", "2026-11-12T13:15:00Z")] }));
     const b = one.blocked.find((x) => x.subject === "issue:107" && x.kind === "backoff")!;
@@ -242,14 +242,14 @@ describe("buildDashboard", () => {
 
   it("backpressure and quota gates", () => {
     const prs = [1, 2, 3].map((n) => pr(n, `feat/${n}-x`));
-    const d = buildDashboard(input({ openPRs: prs, openIssues: [issue(7, ["feature", "status:backlog", "risk:low"])] }));
+    const d = buildDashboard(input({ openPRs: prs, openIssues: [issue(7, ["feature", "status:backlog", "risk:low", "size:S"])] }));
     expect(d.blocked.map((b) => b.kind)).toEqual(["backpressure"]);
     expect(d.next.queue.find((q) => q.agent === "builder")!.gate).toBe("backpressure");
 
     const q = buildDashboard(
       input({
         runs: [run({ id: "t", agent: "reviewer", subject: "pr:1", status: "success", finished_at: "2026-11-12T10:00:00Z", model_calls: 350 })],
-        openIssues: [issue(7, ["feature", "status:backlog", "risk:low"])],
+        openIssues: [issue(7, ["feature", "status:backlog", "risk:low", "size:S"])],
       }),
     );
     expect(q.today.remaining).toBe(50);
@@ -282,7 +282,7 @@ describe("buildDashboard", () => {
   });
 
   it("queue order matches what planTick dispatches", () => {
-    const openIssues = [issue(2, ["feature", "status:backlog", "risk:low", "priority:3"]), issue(9, ["feature", "status:backlog", "risk:low", "priority:1"]), issue(4, ["feature", "status:backlog"])];
+    const openIssues = [issue(2, ["feature", "status:backlog", "risk:low", "size:S", "priority:3"]), issue(9, ["feature", "status:backlog", "risk:low", "size:S", "priority:1"]), issue(4, ["feature", "status:backlog", "size:S"])];
     const d = buildDashboard(input({ openIssues }));
     const first = d.next.queue.find((q) => q.agent === "builder")!.items.find((i) => i.eligible)!;
     const state: TickState = {
@@ -297,7 +297,7 @@ describe("buildDashboard", () => {
   });
 
   it("revise candidates lead the queue row and match the dispatch", () => {
-    const openIssues = [issue(2, ["feature", "status:backlog", "risk:low"])];
+    const openIssues = [issue(2, ["feature", "status:backlog", "risk:low", "size:S"])];
     const bot = "software-factory-agent-bot[bot]";
     const openPRs = [pr(40, "feat/7-thing", { author: bot, labels: ["revise:requested"], title: "Thing" }), pr(41, "fix/9-x", { author: bot, labels: ["revise:requested"] }), pr(42, "feat/12-h", { author: "alice", labels: ["revise:requested"] })];
     const runs = [run({ id: "x", agent: "bug-fixer", subject: "revise:9", status: "failed", dispatched_at: "2026-11-12T13:00:00Z", finished_at: "2026-11-12T13:10:00Z" })];
@@ -332,7 +332,7 @@ describe("helpers and html", () => {
     expect(nextTickAt(new Date("2026-11-12T13:45:00Z")).toISOString()).toBe("2026-11-12T14:00:00.000Z");
   });
   it("renders and escapes untrusted titles without a UI toggle", () => {
-    const d = buildDashboard(input({ openIssues: [issue(1, ["feature", "status:backlog"], { title: "<script>alert(1)</script>" })], paused: true }));
+    const d = buildDashboard(input({ openIssues: [issue(1, ["feature", "status:backlog", "size:S"], { title: "<script>alert(1)</script>" })], paused: true }));
     const html = dashboardHtml(d);
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("PAUSED");
@@ -491,9 +491,9 @@ describe("html (flow UI): refresh, theme, panels and left-to-right stages", () =
       input({
         openIssues: [
           issue(99, ["feature", "status:plan-review", "risk:high"]),
-          issue(10, ["feature", "status:backlog", "risk:low"], { body: "Depends on #99" }),
-          issue(2, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" }),
-          issue(11, ["feature", "status:backlog", "risk:low"], { authorAssociation: "NONE" }),
+          issue(10, ["feature", "status:backlog", "risk:low", "size:S"], { body: "Depends on #99" }),
+          issue(2, ["feature", "status:backlog", "risk:low", "size:S"], { authorAssociation: "NONE" }),
+          issue(11, ["feature", "status:backlog", "risk:low", "size:S"], { authorAssociation: "NONE" }),
         ],
       }),
     );
@@ -574,7 +574,7 @@ describe("flow blockers: causal links, priority, bugs-first & two-step PRs (1.1-
   it("1.1: tags factory PRs with blocks_factory: backpressure when backpressure holds the builder", () => {
     const d = buildDashboard(
       input({
-        openIssues: [issue(10, ["feature", "status:backlog", "risk:low"])],
+        openIssues: [issue(10, ["feature", "status:backlog", "risk:low", "size:S"])],
         openPRs: [
           pr(1, "feat/1-a", { labels: ["autonomy:lit"] }),
           pr(2, "feat/2-b", { labels: ["needs-human"] }),
@@ -961,5 +961,31 @@ describe("entity folding, open PRs, run attribution & copyable commands", () => 
     expect(reviewCol).toContain('3. Review &amp; Merge <span class="count">(1)</span>');
     expect(reviewCol).toContain("revise-queued");
     expect(reviewCol).toContain("draft");
+  });
+
+  it("shows oversized and unsized issues in triage queue and renders size hints in builder/bug-fixer queues", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [
+          issue(201, ["feature", "status:backlog", "risk:low", "size:M"], { title: "Oversized feature" }),
+          issue(202, ["bug", "status:backlog", "priority:2"], { title: "Unsized bug" }),
+        ],
+      }),
+    );
+    const triageQ = d.next.queue.find((q) => q.agent === "triage")!;
+    expect(triageQ.items.map((x) => [x.number, x.eligible, x.reason])).toEqual([
+      [202, true, "awaiting-size"],
+      [201, true, "needs-split"],
+    ]);
+    const builderQ = d.next.queue.find((q) => q.agent === "builder")!;
+    expect(builderQ.items.map((x) => [x.number, x.eligible, x.reason])).toEqual([[201, false, "needs-split"]]);
+    const bugQ = d.next.queue.find((q) => q.agent === "bug-fixer")!;
+    expect(bugQ.items.map((x) => [x.number, x.eligible, x.reason])).toEqual([[202, false, "awaiting-size"]]);
+
+    const html = dashboardHtml(d);
+    expect(html).toContain("needs-split");
+    expect(html).toContain("awaiting-size");
+    expect(html).toContain("waits: triage will split into size:S");
+    expect(html).toContain("waits: triage will size/refine to size:S");
   });
 });

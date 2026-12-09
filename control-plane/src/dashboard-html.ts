@@ -576,7 +576,7 @@ export function dashboardHtml(d: DashboardDoc): string {
               ? `<p class="q-lead q-lead-go"><span class="pill good">next tick</span> <b>${link(first.url, `#${first.number}`)}</b> ${trunc(first.title)}</p>`
               : `<p class="q-lead">every candidate is blocked</p>`;
       const list = items.length
-        ? `<ol>${items.map((i) => `<li class="${i.eligible ? "ok" : "held"}">${link(i.url, `#${i.number}`)} ${trunc(i.title)} ${i.eligible ? (i.reason === "revise" ? `<span class="pill warn">revise</span>` : "") : `<span class="pill mute">${esc(i.reason ?? "")}</span>${queueHint(i.reason) ? ` <span class="hint">${esc(queueHint(i.reason))}</span>` : ""}`}</li>`).join("")}</ol>`
+        ? `<ol>${items.map((i) => `<li class="${i.eligible ? "ok" : "held"}">${link(i.url, `#${i.number}`)} ${trunc(i.title)} ${i.eligible ? (i.reason === "revise" ? `<span class="pill warn">revise</span>` : (i.reason === "needs-split" || i.reason === "awaiting-size") ? `<span class="pill mute">${esc(i.reason)}</span>` : "") : `<span class="pill mute">${esc(i.reason ?? "")}</span>${queueHint(i.reason) ? ` <span class="hint">${esc(queueHint(i.reason))}</span>` : ""}`}</li>`).join("")}</ol>`
         : "";
       return `<div class="q"><h4>${esc(agent)} ${gateText}</h4>${lead}${list}</div>`;
     })

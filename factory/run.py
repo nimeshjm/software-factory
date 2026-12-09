@@ -19,6 +19,7 @@ from .guards import ContextGuard, GuardLog, LatencyGuard, PromptStats, QuotaGuar
 from .guards.budget_guard import BudgetGuard
 from .guards.edit_guard import EditGuard
 from .guards.output_guard import redact, scan_obj
+from .policy.plan_gate import INVALID_SPLIT, MAX_SPLIT_DEPTH, OVERSIZE_PLAN, parse_split_depth, plan_gate
 from .tools.context import set_context_dir
 from .tools.profile import set_profile
 from .prompts import build_task_message, load_system_prompt, split_context
@@ -29,6 +30,34 @@ FINALIZE_PROMPT = (
     "Your budget for this phase is spent. If you have uncommitted changes and the git_commit tool is available, "
     "call it once now. Then emit the final structured proposal based on what you have, marking in notes what is "
     "incomplete. Do not call any other tool.")
+
+
+def _issue_body(inputs: Path) -> str:
+    p = inputs / "issue.json"
+    if not p.is_file():
+        return ""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return str(data.get("body") or "") if isinstance(data, dict) else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def plan_refinement_prompt(reasons: list[str], files: list[str], max_files: int) -> str:
+    """Prompt for the one-shot in-session refinement when a plan exceeds size:S or proposes < 2 split children."""
+    if INVALID_SPLIT in reasons:
+        detail = "Your `split_issues` proposed fewer than 2 child issues."
+    else:
+        detail = (
+            f"Your plan lists {len(files)} file(s) ({', '.join(files)}), which exceeds the size:S limit "
+            f"of {max_files} file(s)."
+        )
+    return (
+        f"{detail} Either narrow the plan to at most {max_files} files (~100 changed lines) for one vertical slice, "
+        "OR split it into 2 to 10 `size:S` vertical-slice child issues in `split_issues` (ordered with prerequisites "
+        "first, each with `title`, `labels` including `size:S`, and `body` with Context, Acceptance criteria, Out of "
+        "scope, and `Depends on`), setting `files: []` and `steps: []`. Emit the revised `PlanArtifact` now."
+    )
 
 
 def _no_changes_error(log: GuardLog) -> str:
@@ -253,6 +282,44 @@ def run(args: argparse.Namespace) -> int:
             res = agent(FINALIZE_PROMPT, limits={"turns": 3}, structured_output_model=model_cls)
             if res.structured_output is None and res.stop_reason == "end_turn":
                 res.stop_reason = first_stop  # keep the original limit value in result.json
+
+        if (args.agent in ("builder", "bug-fixer") and args.phase == "plan" and not latency.hard_fired
+                and res.stop_reason in ("end_turn", "tool_use") and isinstance(res.structured_output, model_cls)):
+            dumped = res.structured_output.model_dump(mode="json")
+            depth = parse_split_depth(_issue_body(inputs))
+            gate = plan_gate(
+                issue_labels(inputs),
+                profile,
+                bool(dumped.get("needs_human")),
+                [str(f) for f in dumped.get("files") or []],
+                split_count=len(dumped.get("split_issues") or []),
+                split_depth=depth,
+            )
+            if (not dumped.get("needs_human") and depth < MAX_SPLIT_DEPTH
+                    and (OVERSIZE_PLAN in gate.reasons or INVALID_SPLIT in gate.reasons)
+                    and quota.calls < quota.max_model_calls and not quota.capped):
+                refine_reasons = [r for r in gate.reasons if r in (OVERSIZE_PLAN, INVALID_SPLIT)]
+                log.record("plan_gate", "oversize_refine", ",".join(refine_reasons))
+                try:
+                    refined = agent(
+                        plan_refinement_prompt(
+                            refine_reasons,
+                            [str(f) for f in dumped.get("files") or []],
+                            profile.limits.max_plan_files,
+                        ),
+                        limits={"turns": 4},
+                        structured_output_model=model_cls,
+                    )
+                except Exception as refine_err:  # noqa: BLE001 - keep valid original proposal unless fatal guard/billing
+                    if (latency.hard_fired or _in_chain(refine_err, "ModelBillingError")
+                            or _in_chain(refine_err, "ModelPaidBudgetError")
+                            or _in_chain(refine_err, "ModelOverloadedError")):
+                        raise
+                    log.record("plan_gate", "oversize_refine_fallback", type(refine_err).__name__)
+                else:
+                    if (not latency.hard_fired and refined.stop_reason in ("end_turn", "tool_use")
+                            and isinstance(refined.structured_output, model_cls)):
+                        res = refined
 
         result.stop_reason = res.stop_reason
         result.cycles = int(res.metrics.cycle_count)

@@ -73,7 +73,11 @@ named source by fetching it (see the output section); reachability is not an ope
 2. Locate the code: `search_files` for the symbols, routes, tables and strings the issue mentions; read only
    the relevant ranges. Start from the module map in `.agents/architecture.md`.
 3. Record, with `path:line` references:
-   - the files to change and the files to add (code, tests, docs);
+   - the files to change and the files to add (code, tests, docs); for non-spike issues, compare the total
+     file count (including tests, docs, and deletions) and rough changed lines against `size:S`
+     (`limits.max_plan_files` in the Target profile, default 3, and ~100 changed lines). If larger, note the
+     estimated scope and identify 2+ concrete vertical-slice split boundaries under `Files to change` so the
+     planner can split via `split_issues`;
    - existing utilities and patterns to reuse (those named in `.agents/conventions.md` and any similar
      code nearby) so nothing is reimplemented;
    - for every function you expect to change, its callers; flag any with more than 5 callers as a

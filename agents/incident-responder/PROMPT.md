@@ -77,8 +77,10 @@ before quoting; keep quotes short and in fenced blocks.
    errors (count at least 10 or seen on 3 or more hours) that degrade a feature; `3` for isolated low-count
    errors. Errors that the conventions or product spec call expected noise are priority `3`; say so.
 6. Labels per incident: `bug`, `status:backlog`, `priority:N`, and `risk:high` for priority 1 or any error
-   under the risk paths or keywords in the Target profile, else `risk:low`. Add `needs-human` when the cause
-   looks like infrastructure, configuration, an expired credential, or a third-party outage.
+   under the risk paths or keywords in the Target profile, else `risk:low`. Add `size:S` only when the fix
+   clearly fits `size:S` (at most `limits.max_plan_files` files, ~100 lines); otherwise omit `size:S` so triage
+   refines and splits it first. Add `needs-human` when the cause looks like infrastructure, configuration, an
+   expired credential, or a third-party outage.
 
 ## Output: `IncidentProposal`
 - `incidents[]`: `signature`, `title` (`[incident] <signature>: <one-line symptom>`, stable across days),

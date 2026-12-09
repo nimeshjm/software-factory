@@ -26,6 +26,7 @@ from .findings import check_findings, evidence_table
 from .merge import _bumped_deps, merge_policy
 from .plan_gate import parse_split_depth, plan_gate
 from .reuse_review import reuse_review
+from .triage_gate import allowed_labels_from_config, normalize_triage
 
 
 def _load(path: str):
@@ -87,6 +88,12 @@ def main(argv: list[str] | None = None) -> int:
     vc.add_argument("--proposal", required=True)
     vc.add_argument("--result")
     vc.add_argument("--factory", required=True)
+    tn = sub.add_parser("triage-normalize", help="enforce size:S, split depth, and label rules on TriageProposal")
+    tn.add_argument("--proposal", required=True)
+    tn.add_argument("--issues", required=True)
+    tn.add_argument("--issue", help="inputs/issue.json for full untruncated parent body")
+    tn.add_argument("--config", required=True)
+    tn.add_argument("--target-issue", type=int)
     ns = ap.parse_args(argv)
 
     if ns.cmd == "verify-checks":
@@ -126,6 +133,28 @@ def main(argv: list[str] | None = None) -> int:
             split_depth=split_depth,
         )
         json.dump(asdict(decision), sys.stdout)
+        sys.stdout.write("\n")
+        return 0
+
+    if ns.cmd == "triage-normalize":
+        issue_obj: dict | None = None
+        if ns.issue:
+            try:
+                loaded = _load(ns.issue)
+                if isinstance(loaded, dict):
+                    issue_obj = loaded
+            except (OSError, ValueError):
+                issue_obj = None
+        issues_data = _load(ns.issues)
+        open_issues = issues_data if isinstance(issues_data, list) else []
+        out = normalize_triage(
+            _load(ns.proposal),
+            open_issues,
+            allowed_labels_from_config(_load(ns.config)),
+            issue_obj=issue_obj,
+            target_issue=ns.target_issue,
+        )
+        json.dump(out, sys.stdout)
         sys.stdout.write("\n")
         return 0
 

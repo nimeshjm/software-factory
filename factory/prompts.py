@@ -49,6 +49,9 @@ def render_target_profile(profile: TargetProfile) -> str:
         f"- Context files, in read order: {_bullets(profile.context_files)}",
         f"- Checks (run with `run_checks`, in order): {_bullets(checks)}",
         f"- Single-test hint: {('`' + tc.single_test + '`') if tc.single_test else 'none configured'}",
+        f"- Size limits (`size:S`): at most `{profile.limits.max_plan_files}` files per plan (counting all files "
+        f"including deletions); merge cap `{profile.limits.max_diff_files}` non-deleted files / "
+        f"`{profile.limits.max_diff_lines}` lines (lockfiles and deleted files excluded)",
         f"- Incident signature field: {sig}",
         "- Web research (`web_search`, `fetch_url`): "
         + ("any public https host" if profile.web.allowed_hosts == ["*"]

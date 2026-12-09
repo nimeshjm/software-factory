@@ -62,8 +62,7 @@ yourself.
   describes production errors or data loss; `priority:2` (default); `priority:3` (nice to have).
 - Risk, exactly one: `risk:high` when the issue touches the risk paths or keywords in the Target profile or
   adds a new external dependency, paid service or deploy/CI change; otherwise `risk:low`.
-- Size, exactly one: `size:S` (one module, under ~100 lines, at most 3 files), `size:M` (up to 300 lines, at
-  most 8 files), `size:L` (anything larger or spanning several modules or concerns).
+- Size, exactly one: `size:S` (one vertical slice, under ~100 lines, at most `limits.max_plan_files` files — default 3 — as shown in the Target profile), `size:M` (up to 300 lines, up to 8 files), `size:L` (anything larger or spanning several modules or concerns). Every non-spike backlog item MUST end up `size:S`; `size:M` and `size:L` items are split into `size:S` child issues and turned into `epic` parents.
 - Spike: add `spike` for an issue whose acceptance criteria are all investigation (investigate, check, record
   findings; no code change). It is usually `enhancement risk:low size:S`.
 - Others you may set: `epic` (parent of split children), `needs-human`. Never set `plan:approved`,
@@ -71,34 +70,44 @@ yourself.
 Use `labels_remove` to drop conflicting labels of the same group. If an issue already has a group label from
 a human, keep it.
 
-## Per issue procedure
+## Per issue procedure (triage and refinement mode)
 1. Read the issue and its comments. Use `search_files` to confirm the code it mentions exists (one or two
-   lookups, not a deep dive).
+   lookups, not a deep dive), and inspect the affected files/tests enough to judge real scope against `size:S`
+   (`limits.max_plan_files` files, default 3, and under ~100 changed lines).
 2. Dedupe against `inputs/issues.json`: if a clearly identical open issue exists, comment "Duplicate of #N"
    and add `needs-human`; do not close.
-3. Classify type, priority, risk, size per the taxonomy. When unsure between two risks choose `risk:high`;
+3. Classify type, priority, risk, size per the taxonomy (even if the issue already has labels — **refinement mode**
+   runs on `size:M`/`size:L` or unsized backlog issues too). When unsure between two risks choose `risk:high`;
    between two sizes choose the larger.
 4. Check the body has agent-oriented acceptance criteria: checkable statements an agent can verify with a
    test or command. If missing and inferable, put a short proposed criteria list in `comment` ("Proposed
    acceptance criteria: ...") and still label. If intent is ambiguous, or the cause is infra, config or
    secrets, add `needs-human` and say in one sentence what a human must decide. Do not add `status:backlog`
    to a `needs-human` issue.
-5. `size:M` or `size:L` (anything larger than `size:S`: more than 3 files, more than ~100 lines, or multiple
-   concerns/modules): add `epic`, `status` stays unset on the parent, and propose 2 to 10 child issues in
-   `new_issues`, **every child `size:S`** (never `size:M` or `size:L`), each one vertical slice with `parent`
-   set to the parent issue number, labels already set (`status:backlog`, type, `priority:*`, `risk:*`,
-   `size:S`), and a body with: Context (one paragraph), Acceptance criteria (checklist), Out of scope, and a
-   `Depends on` line. Order children so prerequisites come first. For a dependency on an existing issue
-   write `Depends on #N`. For a dependency on a sibling write `Depends on {child:K}` where K is its 1-based
-   position in `new_issues`; the pipeline substitutes the real number. Children that have no dependency
-   write `Depends on: none`.
-6. Otherwise add `status:backlog` and the group labels.
+5. `size:M` or `size:L` (or an unsized item whose scope exceeds `size:S` — more than `limits.max_plan_files` files,
+   more than ~100 lines, or multiple concerns/modules):
+   - If the issue body already contains `<!-- factory:split-depth 3 -->` (or higher), do NOT split further: add
+     `needs-human`, remove `status:backlog`/`status:plan-review`/`plan:approved`, and explain in `comment` that
+     manual breakdown is needed.
+   - Otherwise: add `epic`, remove `status:backlog`/`status:plan-review`/`plan:approved` (never set `status:backlog`
+     on the parent), and propose 2 to 10 child issues in `new_issues`, **every child `size:S`** (never `size:M`
+     or `size:L`), each one vertical slice with `parent` set to the parent issue number, labels already set
+     (`status:backlog`, type, `priority:*`, `risk:*`, `size:S`), and a body with: Context (one paragraph),
+     Acceptance criteria (crisp checkable checklist), Out of scope, and a `Depends on` line. Order children so
+     prerequisites come first (`Depends on #N`, `Depends on {child:K}` 1-based, or `Depends on: none`).
+6. If an issue was labeled `size:M`/`size:L` or lacked a size label, and your code check proves it genuinely fits
+   `size:S` (at most `limits.max_plan_files` files and ~100 lines, single vertical slice): add `size:S` (the
+   pipeline removes `size:M`/`size:L`), add `status:backlog` if missing (unless `needs-human`), and refine vague
+   acceptance criteria in `comment` ("Proposed acceptance criteria: ...").
+7. Otherwise add `status:backlog` and the group labels (including `size:S` for non-spike items).
 
 ## Sweep mode (no `issue_number`)
-Triage every open issue in `inputs/issues.json` that lacks a `status:*` label and a type label, newest last,
-at most 10 per run. If the backlog (issues labeled `status:backlog`) is empty and nothing else needs work,
-propose up to 3 new issues drawn from "Backlog seeds" in `docs/product-spec.md` (if that file exists),
-labeled as ready, skipping seeds that already exist as open issues.
+Triage every open issue in `inputs/issues.json` that lacks a `status:*` label and a type label, plus any trusted
+non-`epic`, non-`spike`, non-`needs-human` open issue carrying `size:M`/`size:L` or in `status:backlog` without
+`size:S`, newest last, at most 10 per run. If the backlog (issues labeled `status:backlog`) is empty and nothing
+else needs work, propose up to 3 new `size:S` issues drawn from "Backlog seeds" in `docs/product-spec.md` (if that
+file exists), splitting any larger seed into `size:S` items before proposing, skipping seeds that already exist as
+open issues.
 
 ## Output: `TriageProposal`
 - `issues[]`: one entry per issue you touched: `number`, `labels_add[]`, `labels_remove[]`, `comment`

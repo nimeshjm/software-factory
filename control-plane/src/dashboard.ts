@@ -14,6 +14,7 @@ import {
   priorityOf,
   prReferences,
   STALE_GRACE_MIN,
+  triageCandidates,
   urgentBugs,
   type IssueInfo,
   type PRInfo,
@@ -313,7 +314,10 @@ export function humanTodo(kind: BlockKind, subject: string): string {
 export function queueHint(reason: string | null): string {
   if (!reason) return "";
   if (reason === "needs-human") return "you: act, then remove needs-human";
+  if (reason === "needs-split") return "waits: triage will split into size:S";
   if (reason === "awaiting-risk") return "you: add risk:low or risk:high";
+  if (reason === "awaiting-size") return "waits: triage will size/refine to size:S";
+  if (reason === "triage-cooldown") return "waits: triage cooldown";
   if (reason === "author-not-trusted") return "you: add factory:accepted";
   if (reason === "has-open-pr") return "waits: its PR is open";
   if (reason === "revise") return "";
@@ -806,8 +810,23 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     url: issues.find((i) => i.number === c.issue.number)?.htmlUrl ?? issueUrl(targetRepo, c.issue.number),
   });
   const unlabeled = issues.filter((i) => i.labels.length === 0).sort((a, b) => a.number - b.number);
+  const issueByNum = new Map(issues.map((i) => [i.number, i]));
+  const triageItems: QueueItem[] = triageCandidates(
+    { ...stateLike, unlabeledIssues: unlabeled.map((i) => i.number) },
+    now,
+  ).map((c) => {
+    const found = issueByNum.get(c.number);
+    return {
+      number: c.number,
+      title: found?.title ?? "",
+      eligible: c.reason === null,
+      reason: c.reason ?? (c.kind === "unlabeled" ? null : c.kind),
+      labels: found?.labels ?? [],
+      url: found?.htmlUrl ?? issueUrl(targetRepo, c.number),
+    };
+  });
   const queue = [
-    { agent: "triage", gate: inFlightAgents.has("triage") ? "in_flight" : null, items: unlabeled.map((i) => ({ number: i.number, title: i.title, eligible: true, reason: null, labels: [], url: i.htmlUrl })) },
+    { agent: "triage", gate: inFlightAgents.has("triage") ? "in_flight" : null, items: triageItems },
     { agent: "bug-fixer", gate: bugGate, items: [...reviseItems("bug-fixer"), ...bugQueue.map(toItem)] },
     { agent: "builder", gate: builderGate, items: [...reviseItems("builder"), ...builderQueue.map(toItem)] },
   ];

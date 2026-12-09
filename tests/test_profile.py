@@ -143,7 +143,8 @@ def test_prompt_renders_target_profile(tmp_path, caplog):
     text = load_system_prompt("a", "x", root, prof)
     assert PLACEHOLDER not in text and "## Target profile" in text
     for needle in (r"\bdeploy\b", "LIVE_MODE", "cfg/*.toml", "factory.yml", "API_PASSWORD", "auth/**", "billing",
-                   "data loss", "rewrite history", "`B.md`, `A.md`", "`lint`, `unit`", "pytest {file}", "error.kind"):
+                   "data loss", "rewrite history", "`B.md`, `A.md`", "`lint`, `unit`", "pytest {file}",
+                   "at most `3` files per plan", "merge cap `8` non-deleted files / `300` lines", "error.kind"):
         assert needle in text, needle
     assert text.index("Intro") < text.index("## Target profile") < text.index("Outro")
     assert "none configured" in render_target_profile(TargetProfile())

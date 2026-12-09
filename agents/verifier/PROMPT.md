@@ -89,8 +89,8 @@ unless it is `smoke.json`, or `deploy.json` when the target configures a version
 - `bug`: `null` unless `fail`. On `fail`: `title` `Post-deploy verification failed for <short sha>: <check>`
   (the title is the dedupe signature, keep it stable), `body` with evidence, the PR number, what was
   expected versus observed, and a likely area; `labels` exactly `["bug", "priority:1", "status:backlog",
-  "risk:high"]` when the deploy did not land, the version endpoint is broken, the smoke test failed or
-  liveness failed, and `["bug", "priority:2", "status:backlog", "risk:low"]` for new non-fatal error
+  "risk:high", "size:S"]` when the deploy did not land, the version endpoint is broken, the smoke test failed or
+  liveness failed, and `["bug", "priority:2", "status:backlog", "risk:low", "size:S"]` for new non-fatal error
   signatures. Never propose a fix or a rollback; bug-fixer and humans act.
 
 ## Finishing

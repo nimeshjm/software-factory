@@ -105,22 +105,43 @@ author_is_trusted() { # <association> <labels-json>
 # ---------------------------------------------------------------- triage
 apply_triage() {
   local f; f="$(proposal_path triage)"; validate_and_guard triage "$f"
-  local count i num add rm comment assoc labels labels_json
-  count="$(jq '.issues | length' "$f")"
-  for ((i = 0; i < count; i++)); do
-    num="$(jq -r ".issues[$i].number" "$f")"
-    labels_json="$(jq -c --argjson n "$num" '[.[] | select(.number == $n)] | first // empty' "$INPUTS_DIR/issues.json")"
-    if [ -z "$labels_json" ]; then warn "triage: #$num not in open issues; skipped"; continue; fi
-    assoc="$(jq -r '.authorAssociation' <<<"$labels_json")"
-    labels="$(jq -c '.labels' <<<"$labels_json")"
-    if author_is_trusted "$assoc" "$labels"; then
-      add="$(jq -c ".issues[$i].labels_add" "$f" | filter_labels | csv)"
-    else
-      add="needs-human" # strangers: needs-human only
+  local norm_args=(--proposal "$f" --issues "$INPUTS_DIR/issues.json" --config "$CONFIG")
+  if [ -f "$INPUTS_DIR/issue.json" ]; then norm_args+=(--issue "$INPUTS_DIR/issue.json"); fi
+  if [ -n "$ISSUE" ]; then norm_args+=(--target-issue "$ISSUE"); fi
+  uvpy -m factory.policy triage-normalize "${norm_args[@]}" >"$TMP/triage.json" || die "triage-normalize failed"
+
+  local w
+  while IFS= read -r w; do
+    [ -n "$w" ] && warn "$w"
+  done < <(jq -r '.warnings[]?' "$TMP/triage.json")
+
+  local nnew created=() i title body parent split_depth lbls k out
+  nnew="$(jq '.new_issues | length' "$TMP/triage.json")"
+  for ((i = 0; i < nnew; i++)); do
+    title="$(jq -r ".new_issues[$i].title" "$TMP/triage.json")"
+    body="$(jq -r ".new_issues[$i].body" "$TMP/triage.json")"
+    parent="$(jq -r ".new_issues[$i].parent // empty" "$TMP/triage.json")"
+    split_depth="$(jq -r ".new_issues[$i].split_depth // empty" "$TMP/triage.json")"
+    for ((k = 0; k < ${#created[@]}; k++)); do body="${body//\{child:$((k + 1))\}/#${created[$k]}}"; done
+    body="$(sed -E 's/\{child:[0-9]+\}/(unresolved)/g' <<<"$body")"
+    if [ -n "$parent" ]; then
+      body="$body"$'\n\n'"Part of #$parent"
+      if [ -n "$split_depth" ]; then body="$body"$'\n'"<!-- factory:split-depth $split_depth -->"; fi
     fi
-    rm="$(jq -c ".issues[$i].labels_remove" "$f" | jq -r '.[]' | grep -vxE 'needs-human|plan:approved|factory:accepted|autonomy:.*' | csv || true)"
+    printf '%s\n\n<!-- factory:run %s -->\n' "$body" "$RUN_ID" | sanitize >"$TMP/b.md"
+    lbls="$(jq -r ".new_issues[$i].labels[]?" "$TMP/triage.json" | csv)"
+    out="$(create_issue "$title" "$TMP/b.md" "$lbls")"
+    created+=("${out:-0}")
+  done
+
+  local count num add rm comment
+  count="$(jq '.issues | length' "$TMP/triage.json")"
+  for ((i = 0; i < count; i++)); do
+    num="$(jq -r ".issues[$i].number" "$TMP/triage.json")"
+    add="$(jq -r ".issues[$i].labels_add[]?" "$TMP/triage.json" | csv)"
+    rm="$(jq -r ".issues[$i].labels_remove[]?" "$TMP/triage.json" | csv)"
     edit_labels issue "$num" "$add" "$rm"
-    comment="$(jq -r ".issues[$i].comment // empty" "$f")"
+    comment="$(jq -r ".issues[$i].comment // empty" "$TMP/triage.json")"
     if [ -n "$comment" ]; then
       printf '<!-- factory:triage -->\n%s\n' "$comment" | sanitize >"$TMP/c.md"
       if ! gh api --paginate "repos/$TARGET_REPO/issues/$num/comments" | jq -s -e --rawfile b "$TMP/c.md" 'any(.[][]; .body == ($b | rtrimstr("\n")))' >/dev/null; then
@@ -128,31 +149,7 @@ apply_triage() {
       fi
     fi
   done
-
-  local nnew created=() title body parent lbls k out src src_json
-  nnew="$(jq '.new_issues | length' "$f")"
-  if [ "$nnew" -gt 10 ]; then warn "triage: capping new issues at 10"; nnew=10; fi
-  for ((i = 0; i < nnew; i++)); do
-    title="$(jq -r ".new_issues[$i].title" "$f")"
-    body="$(jq -r ".new_issues[$i].body" "$f")"
-    parent="$(jq -r ".new_issues[$i].parent // empty" "$f")"
-    for ((k = 0; k < ${#created[@]}; k++)); do body="${body//\{child:$((k + 1))\}/#${created[$k]}}"; done
-    body="$(sed -E 's/\{child:[0-9]+\}/(unresolved)/g' <<<"$body")"
-    if [ -n "$parent" ]; then body="$body"$'\n\n'"Part of #$parent"; fi
-    printf '%s\n\n<!-- factory:run %s -->\n' "$body" "$RUN_ID" | sanitize >"$TMP/b.md"
-    lbls="$(jq -c ".new_issues[$i].labels" "$f" | filter_labels | csv)"
-    # The App bot is a CONTRIBUTOR, so children need factory:accepted to pass the author gate; inherit it from a trusted parent (or the triaged issue).
-    src="${parent:-$ISSUE}"
-    src_json=""
-    if [ -n "$src" ]; then src_json="$(jq -c --argjson n "$src" '[.[] | select(.number == $n)] | first // empty' "$INPUTS_DIR/issues.json")"; fi
-    if [ -n "$src_json" ] && author_is_trusted "$(jq -r '.authorAssociation' <<<"$src_json")" "$(jq -c '.labels' <<<"$src_json")"; then
-      lbls="${lbls:+$lbls,}factory:accepted"
-    fi
-    out="$(create_issue "$title" "$TMP/b.md" "$lbls")"
-    created+=("${out:-0}")
-    if [ -n "$parent" ] && [ -n "$out" ]; then edit_labels issue "$parent" epic "status:backlog,status:plan-review,plan:approved"; fi
-  done
-  log "triage applied: $(jq -r '.summary' "$f" | head -c 300)"
+  log "triage applied: $(jq -r '.summary' "$TMP/triage.json" | head -c 300)"
 }
 
 # ---------------------------------------------------------------- plan (builder, bug-fixer)
@@ -186,7 +183,7 @@ apply_plan() {
   split_auto="$(jq -r '(any(.reasons[]; . == "split_to_small")) and (any(.reasons[]; . == "needs_human" or . == "invalid_split" or . == "split_depth_exceeded") | not)' <<<"$gate")"
   footer="$(amigos_footer)"
   if [ "$split_auto" = "true" ]; then
-    local parent_depth=0 parent_trusted=false parent_type="" parent_priority="" parent_risk=""
+    local parent_depth=0 parent_trusted=false parent_type="" parent_priority="" parent_risk="" parent_security=false
     local parent_body assoc plabels next_depth nsplit created=() i k title body lbls out created_refs
     if [ -f "$INPUTS_DIR/issue.json" ]; then
       parent_body="$(jq -r '.body // ""' "$INPUTS_DIR/issue.json")"
@@ -198,6 +195,7 @@ apply_plan() {
       parent_type="$(jq -r '[.labels[] | select(. == "feature" or . == "enhancement" or . == "chore" or . == "bug" or . == "performance")] | first // empty' "$INPUTS_DIR/issue.json")"
       parent_priority="$(jq -r '[.labels[] | select(startswith("priority:"))] | first // empty' "$INPUTS_DIR/issue.json")"
       parent_risk="$(jq -r '[.labels[] | select(startswith("risk:"))] | first // empty' "$INPUTS_DIR/issue.json")"
+      if jq -e 'any(.labels[]?; . == "security")' "$INPUTS_DIR/issue.json" >/dev/null; then parent_security=true; fi
     fi
     next_depth=$((parent_depth + 1))
     nsplit="$(jq '.split_issues | length' "$f")"
@@ -210,12 +208,14 @@ apply_plan() {
       body="$body"$'\n\n'"Part of #$ISSUE"$'\n'"<!-- factory:split-depth $next_depth -->"
       printf '%s\n\n<!-- factory:run %s -->\n' "$body" "$RUN_ID" | sanitize >"$TMP/child.md"
       lbls="$(jq -c ".split_issues[$i].labels" "$f" | filter_labels | jq -R . | jq -s -r \
-        --arg ptype "$parent_type" --arg pprio "$parent_priority" --arg prisk "$parent_risk" --argjson trusted "$parent_trusted" '
+        --arg ptype "$parent_type" --arg pprio "$parent_priority" --arg prisk "$parent_risk" \
+        --argjson trusted "$parent_trusted" --argjson psec "$parent_security" '
         map(select((startswith("size:") | not) and (startswith("status:") | not) and . != "epic" and . != "needs-human"))
         | . + ["status:backlog", "size:S"]
         + (if ($ptype != "" and (any(.[]; . == "feature" or . == "enhancement" or . == "chore" or . == "bug" or . == "performance") | not)) then [$ptype] else [] end)
         + (if ($pprio != "" and (any(.[]; startswith("priority:")) | not)) then [$pprio] else [] end)
         + (if ($prisk != "" and (any(.[]; startswith("risk:")) | not)) then [$prisk] else [] end)
+        + (if $psec then ["security"] else [] end)
         + (if $trusted then ["factory:accepted"] else [] end)
         | unique | .[]' | csv)"
       out="$(create_issue "$title" "$TMP/child.md" "$lbls")"
@@ -581,7 +581,7 @@ apply_verify() {
   if [ "$outcome" = "fail" ] && [ "$(jq '.bug != null' "$f")" = "true" ]; then
     title="$(jq -r '.bug.title' "$f")"
     jq -r '.bug.body' "$f" | sanitize >"$TMP/bug.md"
-    lbls="$(jq -c '(.bug.labels // []) + ["bug", "status:backlog"]' "$f" | filter_labels | csv)"
+    lbls="$(jq -c '(.bug.labels // []) + ["bug", "status:backlog", "size:S"]' "$f" | filter_labels | csv)"
     lbls="${lbls:+$lbls,}factory:accepted"
     num="$(create_issue "$title" "$TMP/bug.md" "$lbls")"
   fi

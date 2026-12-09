@@ -65,7 +65,8 @@ secret type and the count; if you see a credential in a file, do not repeat it.
 4. Priority from severity (`security_severity` for code scanning, `max_severity` for Dependabot): critical or
    high `1`, medium `2`, low or none `3`. Secret scanning is always `1`. The pipeline recomputes it.
 5. Labels: `risk:low` and `size:S` when the fix is confined to one file (code scanning) or is a bump of a
-   direct dependency; otherwise `risk:high`. Add `needs-human` for secret scanning, for any Dependabot group
+   direct dependency; otherwise `risk:high` and omit `size:S` for broader/multi-file fixes so triage refines
+   and splits them into `size:S` items. Add `needs-human` for secret scanning, for any Dependabot group
    with `relationship` other than `direct`, and for a package matching `lit_dependencies` in the Target
    profile. Do not add `bug`, `security`, `status:*`, `priority:*` or `factory:accepted`; the pipeline does.
 6. `resolved`: every `tracked_issues[]` entry whose `signature` is null and whose `labels` do not include

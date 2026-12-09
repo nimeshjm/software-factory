@@ -11,6 +11,7 @@ import {
   failureBackoff,
   reviseCandidates,
   overloadedReviews,
+  triageCandidates,
   type TickState,
   type IssueInfo,
   type RecentRun,
@@ -22,7 +23,7 @@ const issue = (n: number, labels: string[], extra: Partial<IssueInfo> = {}): Iss
   number: n, labels, authorAssociation: "OWNER", body: "", ...extra,
 });
 const feat = (n: number, extra: string[] = [], o: Partial<IssueInfo> = {}) =>
-  issue(n, ["status:backlog", "feature", "risk:low", ...extra], o);
+  issue(n, ["status:backlog", "feature", "risk:low", "size:S", ...extra], o);
 const base = (over: Partial<TickState> = {}): TickState => ({
   paused: false,
   quota: { daily: 400, usedToday: 0, reservedInFlight: 0 },
@@ -70,19 +71,19 @@ describe("planTick", () => {
     expect(d).toContainEqual({ kind: "skip", agent: "builder", reason: "backpressure" });
   });
   it("does bugs first: urgent bug blocks builder and bug-fixer dispatches", () => {
-    const d = planTick(base({ openIssues: [feat(1), issue(2, ["status:backlog", "bug", "priority:1"])] }), NOW);
+    const d = planTick(base({ openIssues: [feat(1), issue(2, ["status:backlog", "bug", "priority:1", "size:S"])] }), NOW);
     expect(dispatched(d).map((x) => x.agent)).toEqual(["bug-fixer"]);
     expect(d).toContainEqual({ kind: "skip", agent: "builder", reason: "bugs_first" });
   });
   it("an urgent bug waiting on a human does not block the builder", () => {
-    const d = planTick(base({ openIssues: [feat(1), issue(2, ["status:backlog", "bug", "priority:1", "needs-human"])] }), NOW);
+    const d = planTick(base({ openIssues: [feat(1), issue(2, ["status:backlog", "bug", "priority:1", "size:S", "needs-human"])] }), NOW);
     expect(dispatched(d).map((x) => x.agent)).toEqual(["builder"]);
     expect(d).not.toContainEqual({ kind: "skip", agent: "builder", reason: "bugs_first" });
     expect(d).toContainEqual({ kind: "skip", agent: "bug-fixer", reason: "no_eligible_bug (#2:needs-human)" });
   });
   it("skips bug with an open PR referencing it", () => {
     const d = planTick(base({
-      openIssues: [issue(2, ["status:backlog", "bug", "priority:3"])],
+      openIssues: [issue(2, ["status:backlog", "bug", "priority:3", "size:S"])],
       openPRs: [{ number: 7, headRef: "fix/2-thing", body: "", author: "a" }],
     }), NOW);
     expect(dispatched(d)).toHaveLength(0);
@@ -107,17 +108,17 @@ describe("planTick", () => {
     expect(dispatched(planTick(base({ openIssues: [feat(1, ["needs-human"])] }), NOW))).toHaveLength(0);
   });
   it("applies risk gate: unrated waits, risk:high is dispatched", () => {
-    const unrated = issue(1, ["status:backlog", "feature"]);
+    const unrated = issue(1, ["status:backlog", "feature", "size:S"]);
     const d = planTick(base({ openIssues: [unrated] }), NOW);
     expect(dispatched(d)).toHaveLength(0);
     expect(d).toContainEqual({ kind: "skip", agent: "builder", reason: "no_eligible_feature (#1:awaiting-risk)" });
-    const high = issue(1, ["status:backlog", "feature", "risk:high"]);
+    const high = issue(1, ["status:backlog", "feature", "risk:high", "size:S"]);
     const dh = dispatched(planTick(base({ openIssues: [high] }), NOW));
     expect(dh).toHaveLength(1);
     expect(dh[0].subject).toBe("issue:1");
   });
   it("resumes a plan-approved feature from status:plan-review, ordered with the backlog", () => {
-    const resumed = issue(3, ["status:plan-review", "feature", "risk:high", "plan:approved", "priority:1"]);
+    const resumed = issue(3, ["status:plan-review", "feature", "risk:high", "size:S", "plan:approved", "priority:1"]);
     const d = planTick(base({ openIssues: [feat(1, ["priority:3"]), feat(2, ["priority:1"]), resumed] }), NOW);
     expect(dispatched(d)[0].subject).toBe("issue:2");
     const d2 = planTick(base({ openIssues: [feat(1, ["priority:3"]), resumed] }), NOW);
@@ -125,31 +126,31 @@ describe("planTick", () => {
     expect(dispatched(d2)[0].inputs.phase).toBe("");
   });
   it("status:plan-review without plan:approved is not a candidate", () => {
-    const parked = issue(1, ["status:plan-review", "feature", "risk:high"]);
+    const parked = issue(1, ["status:plan-review", "feature", "risk:high", "size:S"]);
     const d = planTick(base({ openIssues: [parked] }), NOW);
     expect(dispatched(d)).toHaveLength(0);
     expect(d.filter((x) => x.kind === "skip" && x.agent === "builder")).toHaveLength(0);
   });
   it("a plan-approved resume still honours needs-human", () => {
-    const held = issue(1, ["status:plan-review", "feature", "risk:high", "plan:approved", "needs-human"]);
+    const held = issue(1, ["status:plan-review", "feature", "risk:high", "size:S", "plan:approved", "needs-human"]);
     const d = planTick(base({ openIssues: [held] }), NOW);
     expect(dispatched(d)).toHaveLength(0);
     expect(d).toContainEqual({ kind: "skip", agent: "builder", reason: "no_eligible_feature (#1:needs-human)" });
   });
   it("resumes a plan-approved bug via the bug-fixer, and ignores an unapproved one", () => {
-    const approved = issue(4, ["status:plan-review", "bug", "plan:approved"]);
+    const approved = issue(4, ["status:plan-review", "bug", "size:S", "plan:approved"]);
     const d = dispatched(planTick(base({ openIssues: [approved] }), NOW));
     expect(d.map((x) => x.agent)).toEqual(["bug-fixer"]);
     expect(d[0].subject).toBe("issue:4");
-    const parked = issue(4, ["status:plan-review", "bug"]);
+    const parked = issue(4, ["status:plan-review", "bug", "size:S"]);
     expect(dispatched(planTick(base({ openIssues: [parked] }), NOW))).toHaveLength(0);
-    const held = issue(4, ["status:plan-review", "bug", "plan:approved", "needs-human"]);
+    const held = issue(4, ["status:plan-review", "bug", "size:S", "plan:approved", "needs-human"]);
     expect(planTick(base({ openIssues: [held] }), NOW)).toContainEqual({ kind: "skip", agent: "bug-fixer", reason: "no_eligible_bug (#4:needs-human)" });
   });
   it("skip reason lists every blocked feature in order", () => {
     const d = planTick(base({
       openIssues: [
-        issue(35, ["status:backlog", "feature", "priority:1"]),
+        issue(35, ["status:backlog", "feature", "priority:1", "size:S"]),
         feat(100, [], { authorAssociation: "NONE" }),
         feat(106, ["needs-human"]),
         feat(107, [], { body: "Blocked by #106" }),
@@ -383,5 +384,70 @@ describe("epic policy and auto-close", () => {
     const d = planTick(base({ openIssues: [epic115], closedIssues: [closed116, closed117] }), NOW);
     expect(d).toEqual([{ kind: "close_epic", epic: 115, closedChildren: [116, 117] }]);
     expect(planTick(base({ paused: true, openIssues: [epic115], closedIssues: [closed116, closed117] }), NOW)).toEqual([]);
+  });
+});
+
+describe("size:S enforcement and triage refinement", () => {
+  it("candidateQueue blocks size:M/L as needs-split (before awaiting-risk) and unsized as awaiting-size (after awaiting-risk), while exempting spikes", () => {
+    const mNoRisk = issue(1, ["status:backlog", "feature", "size:M"]);
+    const noRiskNoSize = issue(2, ["status:backlog", "feature"]);
+    const riskLowNoSize = issue(3, ["status:backlog", "feature", "risk:low"]);
+    const spikeNoSize = issue(4, ["status:backlog", "enhancement", "risk:low", "spike"]);
+    const readyS = feat(5);
+    const q = candidateQueue({ openIssues: [mNoRisk, noRiskNoSize, riskLowNoSize, spikeNoSize, readyS], openPRs: [] }, ["feature", "enhancement"], NOW);
+    expect(q.map((c) => [c.issue.number, c.reason])).toEqual([
+      [1, "needs-split"],
+      [2, "awaiting-risk"],
+      [3, "awaiting-size"],
+      [4, null],
+      [5, null],
+    ]);
+    const bugM = issue(6, ["status:backlog", "bug", "size:L"]);
+    const bugNoSize = issue(7, ["status:backlog", "bug", "priority:1"]);
+    const bq = candidateQueue({ openIssues: [bugM, bugNoSize], openPRs: [] }, ["bug"], NOW);
+    expect(bq.map((c) => [c.issue.number, c.reason])).toEqual([
+      [7, "awaiting-size"],
+      [6, "needs-split"],
+    ]);
+  });
+
+  it("triageCandidates orders unlabeled first, then refinement candidates by priority, skipping ineligible issues and enforcing cooldown/backoff", () => {
+    const openIssues = [
+      issue(10, ["status:backlog", "feature", "risk:low", "size:M", "priority:2"]),
+      issue(11, ["status:backlog", "bug", "priority:1"]),
+      issue(12, ["status:backlog", "feature", "size:L", "epic"]),
+      issue(13, ["status:backlog", "feature", "size:L", "needs-human"]),
+      issue(14, ["status:backlog", "enhancement", "spike"]),
+      issue(15, ["status:in-progress", "feature", "size:M"]),
+      issue(16, ["status:backlog", "feature", "size:M"], { authorAssociation: "NONE" }),
+      issue(17, ["status:backlog", "feature", "size:M"]),
+      issue(18, ["feature", "size:L", "priority:3"]),
+      issue(19, []),
+    ];
+    const openPRs = [{ number: 50, headRef: "feat/17-x", body: "", author: "app/bot" }];
+    const recentRuns: RecentRun[] = [
+      { agent: "triage", subject: "issue:11", status: "success", dispatchedAt: minAgo(30) },
+      { agent: "triage", subject: "issue:18", status: "denied", dispatchedAt: minAgo(10) },
+    ];
+    const cands = triageCandidates({ openIssues, openPRs, recentRuns, unlabeledIssues: [19] }, NOW);
+    expect(cands).toEqual([
+      { number: 19, kind: "unlabeled", reason: null },
+      { number: 11, kind: "awaiting-size", reason: "triage-cooldown" },
+      { number: 10, kind: "needs-split", reason: null },
+      { number: 18, kind: "needs-split", reason: null },
+    ]);
+  });
+
+  it("planTick dispatches triage on oversized/unsized issues alongside builder on size:S issues", () => {
+    const d = planTick(base({
+      openIssues: [
+        issue(20, ["status:backlog", "feature", "risk:low", "size:M"]),
+        feat(21),
+      ],
+    }), NOW);
+    expect(dispatched(d).map((x) => [x.agent, x.subject])).toEqual([
+      ["triage", "issue:20"],
+      ["builder", "issue:21"],
+    ]);
   });
 });

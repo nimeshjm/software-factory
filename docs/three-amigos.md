@@ -29,16 +29,21 @@ by `scripts/apply-proposal.sh` from a schema-validated proposal.
 
 ## The gates, in order
 
-1. **Intent before work.** An issue enters the backlog only with acceptance criteria an agent can check and
-   a risk label; a feature with no `risk:*` label is never dispatched (`awaiting-risk` in the control plane).
-   Issues from untrusted authors wait for `factory:accepted`.
+1. **Intent before work (`size:S` only).** An issue enters the backlog only with acceptance criteria an agent can
+   check, a risk label, and `size:S`; a feature with no `risk:*` label waits (`awaiting-risk`), and any
+   non-spike `size:M`/`size:L` or unsized work item is held from builder/bug-fixer (`needs-split`/`awaiting-size`)
+   and refined or split into `size:S` child issues by `triage` (enforced in `factory.policy.triage_gate`, capped
+   at depth 3). Issues from untrusted authors wait for `factory:accepted`.
 2. **The plan is visible before code.** Every builder and bug-fixer run posts the plan as an issue comment
-   before implementing. The pipeline prepends a `Plan at a glance` table (steps, files, whether a human is
-   needed, the gate) rendered from the plan's structured fields, so a human can judge it in a minute. An
-   issue carrying a label in `plan_review.hold_on` (`risk:high` by default; add `size:L` to see more plans)
-   stops there as `status:plan-review` until a human adds `plan:approved`; a plan whose `needs_human` is true
-   always stops. The control plane resumes `status:plan-review` + `plan:approved` issues with `implement`
-   only. Code: `factory.policy.plan_gate`, `scripts/run-phases.sh`, `apply_plan`, `control-plane/src/preflight.ts`.
+   before implementing. Any non-spike plan exceeding `limits.max_plan_files` (default 3) or ~100 lines gets
+   one in-run refinement pass (`plan_gate/oversize_refine`) to split into `size:S` child issues (`split_issues`)
+   via `factory.policy.plan_gate`, turning the parent into an `epic` (up to split depth 3). The pipeline
+   prepends a `Plan at a glance` table (steps, files, whether a human is needed, the gate) rendered from the
+   plan's structured fields, so a human can judge it in a minute. An issue carrying a label in
+   `plan_review.hold_on` (`risk:high` by default) stops there as `status:plan-review` until a human adds
+   `plan:approved`; a plan whose `needs_human` is true always stops. The control plane resumes
+   `status:plan-review` + `plan:approved` issues with `implement` only. Code: `factory.policy.plan_gate`,
+   `factory.policy.triage_gate`, `scripts/run-phases.sh`, `apply_plan`, `apply_triage`, `control-plane/src/preflight.ts`.
 3. **Deterministic sensors before any reader.** Size limits, the plan's file list, forbidden commands and
    paths, secret scanning and the target's own checks run in code (`factory/guards`, `factory/policy`, CI).
    Standards live where the agent reads them (`AGENTS.md`, `.agents/*.md`, `docs/product-spec.md`) and are
