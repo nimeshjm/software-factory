@@ -177,7 +177,7 @@ export interface DashboardDoc {
   today: { model_calls: number; reserved: number; quota: number; remaining: number; resets_at: string };
   in_flight: {
     run_id: string; agent: string; subject: string; status: string; dispatched_at: string; started_at: string | null;
-    age_min: number; overdue: boolean; workflow_run_url: string | null;
+    age_min: number; overdue: boolean; pr_number: number | null; workflow_run_url: string | null;
   }[];
   blocked: Blocker[];
   open_prs: OpenPRSummary[];
@@ -261,10 +261,18 @@ function runPr(r: RunRow): number | null {
 }
 
 /** Pure: why a run failed, plus what the tick will do about it (same backoff computation as the tick). */
-function failedRunReason(r: RunRow, now: Date, recent: RecentRun[]): string {
+function failedRunReason(r: RunRow, now: Date, recent: RecentRun[], openPrByNum?: Map<number, GhPR>): string {
   const why = (r.error || r.stop_reason || "").replace(/[.\s]+$/, "");
   let s = `Last run ${r.status} at ${r.finished_at ?? "?"}${why ? `: ${why}` : ""}.`;
-  const subject = r.issue_number ? `issue:${r.issue_number}` : r.subject;
+  const isRevise = /^revise:\d+$/.test(r.subject);
+  if (isRevise) {
+    const prNum = runPr(r);
+    const pr = prNum !== null ? openPrByNum?.get(prNum) : undefined;
+    if (pr && (!pr.labels.includes("revise:requested") || pr.labels.includes("revise:attempted") || pr.labels.includes("needs-human"))) {
+      return `${s} Revise is already spent or parked on a human; nothing will retry it.`;
+    }
+  }
+  const subject = isRevise ? r.subject : r.issue_number ? `issue:${r.issue_number}` : r.subject;
   const back = /^(issue|revise):/.test(subject) ? failureBackoff(subject, recent, now) : null;
   if (back?.startsWith("retry-after:")) s += ` Retries automatically after ${back.slice(back.indexOf("T") + 1, -1)} UTC.`;
   else if (back?.startsWith("failure-cap:")) s += ` Failure cap: no retry until ${back.slice("failure-cap:".length, -1).replace("T", " ")} UTC.`;
@@ -336,6 +344,7 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
         run_id: r.id, agent: r.agent, subject: r.subject, status: r.status, dispatched_at: r.dispatched_at, started_at: r.started_at,
         age_min: minutesBetween(r.dispatched_at, now.toISOString()) ?? 0,
         overdue: deadline < nowMs,
+        pr_number: runPr(r),
         workflow_run_url: r.workflow_run_url,
       };
     })
@@ -450,6 +459,10 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       });
     }
   }
+  const issues = input.openIssues ?? [];
+  const prs = input.openPRs ?? [];
+  const openPrByNum = new Map(prs.map((p) => [p.number, p]));
+
   // Latest run per subject that ended badly, unless a later run on the same subject succeeded.
   // A manual rerun carries subject manual:<id>, so runs are keyed by their issue, PR, or agent (for manual runs).
   const subjectKey = (r: RunRow) => {
@@ -467,28 +480,35 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       const prNum = runPr(r);
       const issueNum = runIssue(r);
       if ((prNum !== null && closedPrNums.has(prNum)) || (issueNum !== null && closedIssueNums.has(issueNum))) continue;
-      const isIssueRun = issueNum !== null || ["builder", "bug-fixer", "triage"].includes(r.agent);
-      const isPrRun = !isIssueRun && (prNum !== null || r.agent === "reviewer");
+      const isReviseRun = /^revise:\d+$/.test(r.subject);
+      const isIssueRun = !isReviseRun && (issueNum !== null || ["builder", "bug-fixer", "triage"].includes(r.agent));
+      const isPrRun = !isIssueRun && (prNum !== null || r.agent === "reviewer" || isReviseRun);
       const guardBlocked = Boolean(r.error && /blocked:|protected/.test(r.error));
       const title = r.subject === "dependabot" && prNum !== null ? `${r.agent} pr:${prNum} (dependabot)` : `${r.agent} ${r.subject}`;
-      const todo = isIssueRun
-        ? humanTodo("failed-run", `run:${r.id}`)
-        : isPrRun
-          ? "Read the reviewer run log. Fix any guard or check issue on the PR, or approve/merge it by hand."
-          : "Read the run log to see why the run stopped.";
+      const todo = isReviseRun
+        ? prNum !== null
+          ? `Read the revise run log and factory comments on PR #${prNum}. Fix the PR by hand, or close it and delete its branch to restart the issue.`
+          : "Read the revise run log. Fix the PR by hand, or close it and delete its branch to restart the issue."
+        : isIssueRun
+          ? humanTodo("failed-run", `run:${r.id}`)
+          : isPrRun
+            ? "Read the reviewer run log. Fix any guard or check issue on the PR, or approve/merge it by hand."
+            : "Read the run log to see why the run stopped.";
       const action = guardBlocked
         ? "A guard blocked it, so a retry fails the same way: fix the cause first (the blocked path or command is named above)."
-        : isIssueRun
-          ? "Read the run log. A guard stop (quota, latency, context, turns) repeats on retry; a transient GitHub error is cleared by relabelling the issue status:backlog."
-          : isPrRun
-            ? prNum !== null
-              ? `Read the run log, or re-run review manually: gh workflow run reviewer.yml -f pr=${prNum}`
-              : "Read the run log and re-run review if needed."
-            : "Read the run log and re-run manually if needed.";
-      const cmd = isPrRun && !guardBlocked && prNum !== null ? `gh workflow run reviewer.yml -f pr=${prNum}` : undefined;
+        : isReviseRun
+          ? "Read the revise run log. Revise runs once per PR; fix the PR by hand, or close it and delete its branch to start the issue over."
+          : isIssueRun
+            ? "Read the run log. A guard stop (quota, latency, context, turns) repeats on retry; a transient GitHub error is cleared by relabelling the issue status:backlog."
+            : isPrRun
+              ? prNum !== null
+                ? `Read the run log, or re-run review manually: gh workflow run reviewer.yml -f pr=${prNum}`
+                : "Read the run log and re-run review if needed."
+              : "Read the run log and re-run manually if needed.";
+      const cmd = isPrRun && !isReviseRun && !guardBlocked && prNum !== null ? `gh workflow run reviewer.yml -f pr=${prNum}` : undefined;
       add({
         kind: "failed-run", subject: `run:${r.id}`, title,
-        reason: failedRunReason(r, input.now, input.runs.map((x) => ({ agent: x.agent, subject: x.subject, dispatchedAt: x.dispatched_at, status: x.status }))),
+        reason: failedRunReason(r, input.now, input.runs.map((x) => ({ agent: x.agent, subject: x.subject, dispatchedAt: x.dispatched_at, status: x.status })), openPrByNum),
         todo,
         action,
         ...(cmd ? { cmd } : {}),
@@ -504,8 +524,6 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
     }
   }
 
-  const issues = input.openIssues ?? [];
-  const prs = input.openPRs ?? [];
   const openPRInfos = prs.map(toPRInfo);
   const stateLike = {
     openIssues: issues.map(toIssueInfo),

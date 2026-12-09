@@ -52,6 +52,8 @@ def make_env(tmp_path, commits_ahead):
     (out / "proposal.json").write_text(json.dumps({
         "branch": "feat/125-x", "title": "t", "body": "Fixed the thing, ping @someone.", "files": ["r0.txt"],
         "checks_passed": True}))
+    (out / "result.json").write_text(json.dumps({
+        "tool_calls": [{"name": "run_checks", "status": "ok", "target": "pass"}]}))
 
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -144,3 +146,38 @@ def test_revise_branch_must_be_the_pr_head(tmp_path):
     p, _ = apply(tmp_path, env)
     assert p.returncode != 0
     assert "is not the PR head" in p.stderr
+
+
+def test_revise_diverged_branch_fails_before_push(tmp_path):
+    env = make_env(tmp_path, 0)
+    work = tmp_path / "work"
+    # Simulate an earlier commit on PR head (ahead of main) followed by `git reset --hard main` + new commit.
+    (work / "old.txt").write_text("old\n")
+    git("add", "-A", cwd=work)
+    git("commit", "-q", "-m", "pr commit", cwd=work)
+    git("push", "-q", "origin", "feat/125-x", cwd=work)
+    before = git("rev-parse", "feat/125-x", cwd=tmp_path / "origin.git")
+    git("reset", "--hard", "origin/main", cwd=work)
+    (work / "new.txt").write_text("new\n")
+    git("add", "-A", cwd=work)
+    git("commit", "-q", "-m", "diverged", cwd=work)
+
+    p, calls = apply(tmp_path, env)
+    assert p.returncode != 0
+    assert "diverged from origin/feat/125-x (non-fast-forward)" in p.stderr
+    assert any("pr edit 7" in c and "--add-label revise:attempted,needs-human" in c
+               and "--remove-label revise:requested" in c for c in calls)
+    assert not any(c.startswith(("pr ready", "pr comment")) for c in calls)
+    assert git("rev-parse", "feat/125-x", cwd=tmp_path / "origin.git") == before
+
+
+def test_revise_unverified_checks_keeps_pr_draft(tmp_path):
+    env = make_env(tmp_path, 1)
+    # Missing run_checks tool call even though proposal claims checks_passed=True
+    (tmp_path / "out" / "result.json").write_text(json.dumps({"tool_calls": []}))
+    p, calls = apply(tmp_path, env)
+    assert p.returncode == 0, p.stderr
+    assert any("pr edit 7" in c and "--add-label revise:attempted" in c for c in calls)
+    assert any(c.startswith("pr comment 7") for c in calls)
+    assert not any(c.startswith("pr ready 7") for c in calls)
+    assert "keeping draft state" in p.stderr

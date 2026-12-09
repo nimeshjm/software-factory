@@ -28,6 +28,41 @@ HOSTS = {"api.github.com"}
     ("sleep 100 &", "background"),
     ("nohup make serve", "background"),
     ("echo x > .github/workflows/a.yml", "protected_path_write"),
+    ("git reset --hard 0bc3ef5", "git_history"),
+    ("git -C . reset --soft HEAD~1", "git_history"),
+    ("git --no-pager reset HEAD", "git_history"),
+    ("git rebase main", "git_history"),
+    ("git checkout main", "git_history"),
+    ("git switch -c x", "git_history"),
+    ("git commit --amend --no-edit", "git_history"),
+    ("git branch -f feat/1 main", "git_history"),
+    ("git branch -D feat/1", "git_history"),
+    ("git branch --delete feat/1", "git_history"),
+    ("git status && git reset --hard", "git_history"),
+    ("git --git-dir .git reset --hard", "git_history"),
+    ("git --git-dir=.git reset --hard", "git_history"),
+    ("git --work-tree . checkout -- .", "git_history"),
+    ("git -C. reset --hard", "git_history"),
+    ("git -c user.name=x reset --hard", "git_history"),
+    ('git "reset" --hard', "git_history"),
+    ('git re""set --hard', "git_history"),
+    ('sh -c "git reset --hard"', "git_history"),
+    ("bash -c 'git checkout main'", "git_history"),
+    ('eval "git rebase main"', "git_history"),
+    ("env -i PATH=/usr/bin git reset --hard", "git_history"),
+    ('env -S "git reset --hard"', "git_history"),
+    ('env --split-string="git checkout main"', "git_history"),
+    ("(git reset --hard)", "git_history"),
+    ("{ git reset --hard; }", "git_history"),
+    ("! git reset --hard", "git_history"),
+    ("exec git reset --hard", "git_history"),
+    ("time git reset --hard", "git_history"),
+    ("echo $(git reset --hard)", "git_history"),
+    ('echo "$(git reset --hard)"', "git_history"),
+    ("echo `git reset --hard`", "git_history"),
+    ("git status;git reset --hard", "git_history"),
+    ("git filter-repo --path x", "git_history"),
+    ("git update-ref HEAD main", "git_history"),
 ])
 def test_shell_blocked(ws, cmd, rule):
     got = check_shell(cmd, ws, HOSTS)
@@ -41,6 +76,9 @@ def test_shell_blocked(ws, cmd, rule):
     "grep -r 'a&b' src", "cat .gitignore", "cp a.txt .gitignore",
     # generic baseline no longer carries target-specific rules
     "npx wrangler deploy", "EVAL_LIVE=1 npm test", "npm run deploy",
+    'git log --grep="reset"', "git show main:src/reset.ts", "git diff -- src/checkout.ts",
+    "git branch --show-current", "git branch -a", "git revert --no-edit HEAD",
+    'echo "git reset --hard"', "echo '$(git reset --hard)'", "git branch\nls -d dir",
 ])
 def test_shell_allowed(ws, cmd):
     assert check_shell(cmd, ws, HOSTS) is None, cmd
@@ -160,6 +198,7 @@ def test_profile_cannot_remove_baseline(ws):
     prof = TargetProfile.model_validate({"protected": {"commands": ["x"]}, "toolchain": {"env_prefixes": ["GH_"]}})
     g = ToolGuard(GuardLog(), prof, HOSTS)
     assert _hook(g, "shell_in_workspace", command="git push").startswith("[tool_guard] Blocked git_push")
+    assert _hook(g, "shell_in_workspace", command="git reset --hard HEAD~1").startswith("[tool_guard] Blocked git_history")
     assert _hook(g, "shell_in_workspace", command="gh pr list").startswith("[tool_guard] Blocked gh_cli")
     assert _hook(g, "edit_file", path="factory.yml", command="create", file_text="x").startswith(
         "[tool_guard] Blocked protected_path")

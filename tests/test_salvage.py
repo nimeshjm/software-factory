@@ -279,6 +279,32 @@ def test_apply_failure_on_revise_comments_on_pr_without_touching_labels(tmp_path
     assert "No work was pushed to the PR branch." not in body
 
 
+def test_apply_push_failure_on_revise_with_guard_ok_saves_backup(tmp_path, env):
+    renv = _revise_env(tmp_path, env)
+    phase(tmp_path, "revise", success=True, stop_reason="end_turn")
+    (tmp_path / "out" / "revise-guard-ok").write_text("")
+    (tmp_path / "out" / "step-error.txt").write_text("revise push failed\n")
+    (tmp_path / "work" / "b.txt").write_text("guarded fix\n")
+    git("add", "-A", cwd=tmp_path / "work")
+    git("commit", "-q", "-m", "revise fix", cwd=tmp_path / "work")
+    # Uncommitted/untracked file must NOT be committed or pushed under committed_only salvage.
+    (tmp_path / "work" / "untracked.txt").write_text("not guarded\n")
+    p, calls = salvage(tmp_path, renv)
+    assert p.returncode == 0, p.stderr
+    assert backups(tmp_path) == ["backup/125-revise-attempt1-apply_failed"]
+    files = subprocess.run(["git", "show", "--name-only", "--format=", "backup/125-revise-attempt1-apply_failed"],
+                           cwd=tmp_path / "origin.git", capture_output=True, text=True).stdout.split()
+    assert files == ["b.txt"]
+    assert not any(c.startswith("issue ") for c in calls)
+    assert not any(c.startswith("pr edit") for c in calls)
+    assert any(c.startswith("pr comment 7") for c in calls)
+    body = (tmp_path / "comment.md").read_text()
+    assert "failed in apply (apply_failed): revise push failed." in body
+    assert "Work saved on `backup/125-revise-attempt1-apply_failed`." in body
+    assert "`git push origin backup/125-revise-attempt1-apply_failed:feat/125-x`" in body
+    assert "Labels left as they were." in body
+
+
 def test_no_failed_phase_and_no_apply_failure_is_noop(tmp_path, env):
     _all_phases_ok(tmp_path)
     p, calls = salvage(tmp_path, env)

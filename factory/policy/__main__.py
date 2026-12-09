@@ -5,6 +5,7 @@
       [--plan-files out/plan_files.json] --trigger cron|webhook
   python -m factory.policy branch --agent builder|bug-fixer --issue inputs/issue.json
   python -m factory.policy plan-gate --issue inputs/issue.json --factory inputs/factory.json --plan out/proposal.json
+  python -m factory.policy verify-checks --proposal out/proposal.json [--result out/result.json] --factory inputs/factory.json
   python -m factory.policy amigos --factory inputs/factory.json
   python -m factory.policy check-findings --proposal F --results R [R ...]
   python -m factory.policy evidence-table --results R [R ...]
@@ -20,9 +21,10 @@ from dataclasses import asdict
 
 from .author import slug
 from .autonomy import classify_autonomy
+from .checks import verify_checks
 from .findings import check_findings, evidence_table
 from .merge import _bumped_deps, merge_policy
-from .plan_gate import plan_gate
+from .plan_gate import parse_split_depth, plan_gate
 from .reuse_review import reuse_review
 
 
@@ -81,7 +83,18 @@ def main(argv: list[str] | None = None) -> int:
     rr = sub.add_parser("reuse-review", help="the posted verdict for an unchanged Dependabot head (exit 3: run the model)")
     rr.add_argument("--pr", required=True)
     rr.add_argument("--head-sha", default="")
+    vc = sub.add_parser("verify-checks", help="verify proposal.checks_passed against run_checks tool_calls")
+    vc.add_argument("--proposal", required=True)
+    vc.add_argument("--result")
+    vc.add_argument("--factory", required=True)
     ns = ap.parse_args(argv)
+
+    if ns.cmd == "verify-checks":
+        result = _load_result(ns.result) if ns.result else {"tool_calls": []}
+        verdict = verify_checks(_load(ns.proposal), result, _load(ns.factory))
+        json.dump(asdict(verdict), sys.stdout)
+        sys.stdout.write("\n")
+        return 0
 
     if ns.cmd == "reuse-review":
         proposal = reuse_review(_load(ns.pr), ns.head_sha)
@@ -92,10 +105,26 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if ns.cmd == "plan-gate":
+        issue_obj: dict = {}
+        if ns.issue:
+            try:
+                loaded = _load(ns.issue)
+                if isinstance(loaded, dict):
+                    issue_obj = loaded
+            except (OSError, ValueError):
+                issue_obj = {}
         labels = _labels_of(ns.issue) if ns.issue else []
         plan = _load(ns.plan)
-        decision = plan_gate(labels, _load(ns.factory), bool(plan.get("needs_human")),
-                             [str(f) for f in plan.get("files") or []])
+        split_issues = plan.get("split_issues") or []
+        split_depth = parse_split_depth(issue_obj.get("body"))
+        decision = plan_gate(
+            labels,
+            _load(ns.factory),
+            bool(plan.get("needs_human")),
+            [str(f) for f in plan.get("files") or []],
+            split_count=len(split_issues),
+            split_depth=split_depth,
+        )
         json.dump(asdict(decision), sys.stdout)
         sys.stdout.write("\n")
         return 0

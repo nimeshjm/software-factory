@@ -79,7 +79,7 @@ mode_json() {
 }
 
 mode_phases() {
-  local allowed default phases plan
+  local allowed default phases plan max_plan_files
   default="$(jq -r --arg a "$AGENT" '.agents[$a].phases // empty | join(" ")' "$CONFIG")"
   [ -n "$default" ] || die "unknown agent: $AGENT"
   # An explicit PHASE may also name an extra phase (e.g. revise); the default sequence is .phases only.
@@ -92,14 +92,21 @@ mode_phases() {
       builder|bug-fixer)
         if [ -n "$ISSUE" ] && jq -e 'any(.labels[]; . == "plan:approved")' "$INPUTS_DIR/issue.json" >/dev/null; then
           plan="$(fetch_plan_comment "$ISSUE" || true)"
-          if [ -n "$plan" ] && plan_lists_no_files "$plan" \
-            && ! jq -e 'any(.labels[]; . == "spike")' "$INPUTS_DIR/issue.json" >/dev/null; then
-            # An approved plan with no files would only run an implement with nothing to change (#119, #120):
-            # plan again, and drop plan:approved from this run's copy of the labels so the new plan is held for
-            # a fresh approval (apply_plan removes the label from the issue when it holds).
+          max_plan_files=3
+          if [ -f "$INPUTS_DIR/factory.json" ]; then
+            max_plan_files="$(jq -r '.limits.max_plan_files // 3' "$INPUTS_DIR/factory.json" 2>/dev/null || echo 3)"
+          fi
+          if [ -n "$plan" ] && ! jq -e 'any(.labels[]; . == "spike")' "$INPUTS_DIR/issue.json" >/dev/null \
+            && { plan_lists_no_files "$plan" || plan_exceeds_max_files "$plan" "$max_plan_files"; }; then
+            # An approved plan with no files (#119, #120) or > max_plan_files files (exceeds size:S) must be
+            # planned again, dropping plan:approved from this run's copy so the new plan is held if needed.
             jq '.labels |= map(select(. != "plan:approved"))' "$INPUTS_DIR/issue.json" >"$INPUTS_DIR/issue.json.tmp" \
               && mv "$INPUTS_DIR/issue.json.tmp" "$INPUTS_DIR/issue.json"
-            log "plan:approved but the approved plan lists no files: planning again"
+            if plan_lists_no_files "$plan"; then
+              log "plan:approved but the approved plan lists no files: planning again"
+            else
+              log "plan:approved but the approved plan lists more than $max_plan_files files (exceeds size:S): planning again"
+            fi
           elif [ -n "$plan" ]; then
             printf '%s\n' "$plan" | grep -v -e '^<!-- factory:plan' >"$OUT_DIR/plan.md" || true
             phases="implement"

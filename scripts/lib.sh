@@ -143,6 +143,14 @@ plan_lists_no_files() {
   [ -n "$marker" ] && jq -e '(.files // []) | length == 0' <<<"$marker" >/dev/null 2>&1
 }
 
+# plan_exceeds_max_files <plan comment body> <max_files>: true when its `<!-- factory:plan-files {...} -->`
+# marker lists more than <max_files> files. A plan without the marker is not treated as oversize.
+plan_exceeds_max_files() {
+  local marker max=${2:-3}
+  marker="$(printf '%s\n' "$1" | sed -n 's/^<!-- factory:plan-files \(.*\) -->$/\1/p' | head -1)"
+  [ -n "$marker" ] && jq -e --argjson max "$max" '((.files // []) | length) > $max' <<<"$marker" >/dev/null 2>&1
+}
+
 # fetch_pr_json <number>: stdout pr.json per CONTRACTS.md.
 fetch_pr_json() {
   local n=$1 tmp raw linked

@@ -822,4 +822,144 @@ describe("entity folding, open PRs, run attribution & copyable commands", () => 
     const builderQueue = d.next.queue.find((q) => q.agent === "builder")!;
     expect(builderQueue.items.map((x) => x.number)).toEqual([104]);
   });
+
+  it("folds failed builder revise run into Review & Merge PR card with non-retry revise copy", () => {
+    const d = buildDashboard(
+      input({
+        openIssues: [issue(100, ["enhancement", "status:in-review", "priority:2", "risk:high", "plan:approved"])],
+        openPRs: [
+          pr(154, "feat/100-cost-abstraction", {
+            title: "Add cost abstraction (#100)",
+            labels: ["autonomy:lit", "needs-human", "revise:attempted"],
+          }),
+        ],
+        runs: [
+          run({
+            id: "builder-rev-100",
+            agent: "builder",
+            subject: "revise:100",
+            issue_number: 100,
+            pr_number: 154,
+            status: "failed",
+            stop_reason: "end_turn",
+            error: "apply: revise push failed",
+            dispatched_at: "2026-11-12T08:00:00Z",
+            finished_at: "2026-11-12T08:07:00Z",
+            workflow_run_url: "https://gh/run/48119128447",
+          }),
+        ],
+      }),
+    );
+    const fr = d.blocked.find((b) => b.kind === "failed-run")!;
+    expect(fr.reason).toContain("Revise is already spent or parked on a human; nothing will retry it.");
+    expect(fr.reason).not.toContain("next tick retries it");
+    expect(fr.todo).not.toContain("status:backlog");
+    expect(fr.cmd).toBeUndefined();
+
+    const html = dashboardHtml(d);
+    const s2 = html.indexOf("2. Plan &amp; Build");
+    const s3 = html.indexOf("3. Review &amp; Merge");
+    const s4 = html.indexOf("4. Shipped (48 h)");
+    const buildCol = html.slice(s2, s3);
+    const reviewCol = html.slice(s3, s4);
+    expect(buildCol).toContain('2. Plan &amp; Build <span class="count">(0)</span>');
+    expect(buildCol).toContain("nothing in planning or build");
+    expect(reviewCol).toContain('3. Review &amp; Merge <span class="count">(1)</span>');
+    expect((reviewCol.match(/class="card /g) ?? [])).toHaveLength(1);
+    expect(reviewCol).toContain("pr:154");
+    expect(reviewCol).toContain("https://gh/run/48119128447");
+    expect(html).toContain('<div class="label">Needs you</div><div class="value">1</div>');
+  });
+
+  it("uses revise backoff (not issue backoff) while PR still has revise:requested, and folds in-flight revise into Step 3", () => {
+    const failedDoc = buildDashboard(
+      input({
+        openPRs: [
+          pr(154, "feat/100-cost-abstraction", {
+            title: "Add cost abstraction (#100)",
+            labels: ["autonomy:lit", "revise:requested"],
+          }),
+        ],
+        runs: [
+          run({
+            id: "builder-rev-overload",
+            agent: "builder",
+            subject: "revise:100",
+            issue_number: 100,
+            pr_number: 154,
+            status: "failed",
+            stop_reason: "model_overloaded",
+            dispatched_at: "2026-11-12T13:15:00Z",
+            finished_at: "2026-11-12T13:20:00Z",
+          }),
+        ],
+      }),
+    );
+    const fr = failedDoc.blocked.find((b) => b.kind === "failed-run")!;
+    expect(fr.reason).toContain("Retries automatically after 14:15 UTC.");
+
+    const liveDoc = buildDashboard(
+      input({
+        openPRs: [
+          pr(154, "feat/100-cost-abstraction", {
+            title: "Add cost abstraction (#100)",
+            labels: ["autonomy:lit", "revise:requested"],
+          }),
+        ],
+        runs: [
+          run({
+            id: "builder-rev-live",
+            agent: "builder",
+            subject: "revise:100",
+            issue_number: 100,
+            pr_number: 154,
+            status: "started",
+            dispatched_at: "2026-11-12T13:35:00Z",
+            workflow_run_url: "https://gh/run/rev-live",
+          }),
+        ],
+      }),
+    );
+    expect(liveDoc.in_flight[0].pr_number).toBe(154);
+
+    const html = dashboardHtml(liveDoc);
+    const buildCol = html.slice(html.indexOf("2. Plan &amp; Build"), html.indexOf("3. Review &amp; Merge"));
+    const reviewCol = html.slice(html.indexOf("3. Review &amp; Merge"), html.indexOf("4. Shipped (48 h)"));
+    expect(buildCol).toContain('2. Plan &amp; Build <span class="count">(0)</span>');
+    expect(reviewCol).toContain('3. Review &amp; Merge <span class="count">(1)</span>');
+    expect(reviewCol).toContain('data-active="1"');
+    expect(reviewCol).toContain("https://gh/run/rev-live");
+  });
+
+  it("keeps revise-queued and draft badges on dark draft PRs that have a folded failed revise run", () => {
+    const d = buildDashboard(
+      input({
+        openPRs: [
+          pr(155, "feat/101-dark-draft", {
+            title: "Dark draft revise (#101)",
+            labels: ["autonomy:dark", "revise:requested"],
+            isDraft: true,
+          }),
+        ],
+        runs: [
+          run({
+            id: "builder-rev-101",
+            agent: "builder",
+            subject: "revise:101",
+            issue_number: 101,
+            pr_number: 155,
+            status: "failed",
+            stop_reason: "model_overloaded",
+            dispatched_at: "2026-11-12T13:15:00Z",
+            finished_at: "2026-11-12T13:20:00Z",
+          }),
+        ],
+      }),
+    );
+    const html = dashboardHtml(d);
+    const reviewCol = html.slice(html.indexOf("3. Review &amp; Merge"), html.indexOf("4. Shipped (48 h)"));
+    expect(reviewCol).toContain('3. Review &amp; Merge <span class="count">(1)</span>');
+    expect(reviewCol).toContain("revise-queued");
+    expect(reviewCol).toContain("draft");
+  });
 });

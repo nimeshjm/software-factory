@@ -44,6 +44,14 @@ def _target(name: str, inp: Any, text: str, status: str, http_status: int | None
         return " ".join(str(inp[k]) for k in ("pattern", "path_glob") if inp.get(k))
     if name == "shell_in_workspace":
         return str(inp.get("command", ""))
+    if name == "run_checks":
+        if text.startswith("checks: PASS"):
+            return "pass"
+        if text.startswith("checks: FAIL"):
+            return "fail"
+        if text.startswith("run_checks: no checks configured"):
+            return "none"
+        return ""
     return ""
 
 

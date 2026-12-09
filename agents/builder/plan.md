@@ -61,19 +61,16 @@ true, with that reason) or another reason in step 8 applies.
 {{target_profile}}
 
 ## Size and style limits
-Total change at most 300 changed lines and at most 8 files (excluding deleted files from both limits, and lockfiles from lines), as one vertical slice (code + test + doc for one
-behaviour). If the work does not fit, do the smallest slice that stands alone and say what remains. Follow
-`.agents/conventions.md` for style, patterns and forbidden practices. When touching already-instrumented
-code add telemetry attributes as the conventions describe (low cardinality, no secrets) and do not add new
-spans.
+Every non-spike story MUST fit `size:S`: at most `limits.max_plan_files` files (default 3, counting every path in `files` including deletions) and under ~100 changed lines (excluding deleted files and lockfiles from lines), as one vertical slice (code + test + doc for one behaviour). If research shows the work exceeds `size:S`, **split it instead of planning an oversized change** via `split_issues` below. Plans with more than `limits.max_plan_files` files and no `split_issues` are rejected (`oversize_plan`). Follow `.agents/conventions.md` for style, patterns and forbidden practices. When touching already-instrumented code add telemetry attributes as the conventions describe (low cardinality, no secrets) and do not add new spans.
 
 ## What to do
 1. Re-read the acceptance criteria in the research. Every criterion must map to at least one step and one
    test.
-2. Choose the smallest vertical slice that satisfies them within 300 changed lines and 8 files. If the issue
-   needs more, plan only the first standalone slice and list the rest under `risk_notes` as follow-ups.
-3. Write at most 10 steps, each one imperative sentence naming the file and the change. Tests come with the
-   step they cover. Order so the checks pass after every step.
+2. Check whether the story fits `size:S` (at most `limits.max_plan_files` files, default 3, and under ~100 changed lines). If it does not fit (and is not a spike):
+   - Propose 2 to 10 `size:S` vertical-slice child issues in `split_issues`, ordered with prerequisites first.
+   - Each child has `title` (imperative, under 80 chars), `labels` including `size:S` (and type/priority/risk), and `body` with Context, Acceptance criteria (checklist), Out of scope, and `Depends on` (`{child:K}` 1-based for sibling dependencies, `#N`, or `none`).
+   - Set `files: []`, `steps: []`, `needs_human: false` (unless a step-8 `needs_human` condition applies), and summarize the split in `plan_md`. The pipeline turns the parent into an `epic` and creates the children; any child that still exceeds `size:S` when planned splits further (up to depth 3).
+3. Otherwise (fits `size:S`), write at most 10 steps, each one imperative sentence naming the file and the change. Tests come with the step they cover. Order so the checks pass after every step.
 4. List the exact files to be touched (`files`), including new and deleted ones. The merge policy requires the final
    diff to be a subset of this list, so include every file you will need (tests, docs, fixtures) and
    nothing speculative.
@@ -102,10 +99,11 @@ spans.
   comment, so write for a human reader. The pipeline prepends a `Plan at a glance` table (step and file counts,
   whether a human is needed, the gate) rendered from your structured fields, so keep `steps`, `files` and
   `risk_notes` exact: a human reads that table first and should be able to judge the plan in a minute.
-- `files`: list of repo-relative paths (no globs).
-- `steps`: the ordered step sentences (same as in `plan_md`).
+- `files`: list of repo-relative paths (no globs; at most `limits.max_plan_files`, default 3, for non-spike implementation plans, or `[]` when splitting via `split_issues`).
+- `steps`: the ordered step sentences (same as in `plan_md`; `[]` when splitting via `split_issues`).
 - `risk_notes`: list of strings, empty if none.
 - `needs_human`: boolean as defined above.
+- `split_issues`: list of `size:S` child issues (`{title, body, labels}`) when the story exceeds `size:S` (at least 2 items); `[]` otherwise.
 
 ## Finishing
 Your run ends when you emit the structured output described above. The harness validates it against a

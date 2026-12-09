@@ -23,6 +23,10 @@ proposal_path() {
   if [ -f "$OUT_DIR/phases/$1/proposal.json" ]; then printf '%s' "$OUT_DIR/phases/$1/proposal.json"; else printf '%s' "$OUT_DIR/proposal.json"; fi
 }
 
+result_path() {
+  if [ -f "$OUT_DIR/phases/$1/result.json" ]; then printf '%s' "$OUT_DIR/phases/$1/result.json"; else printf '%s' "$OUT_DIR/result.json"; fi
+}
+
 # validate_and_guard <phase> <file>
 validate_and_guard() {
   local phase=$1 f=$2 rc=0
@@ -38,8 +42,8 @@ validate_and_guard() {
 # guard_diff <git diff args...>: diff in work/ must be clean and must not touch .github/ or factory.yml
 guard_diff() {
   local rc=0
-  git -C "$WORK_DIR" diff "$@" >"$TMP/work.diff"
-  git -C "$WORK_DIR" diff --name-only "$@" >"$TMP/work.files"
+  git -C "$WORK_DIR" diff "$@" >"$TMP/work.diff" || die "git diff failed"
+  git -C "$WORK_DIR" diff --name-only "$@" >"$TMP/work.files" || die "git diff --name-only failed"
   if grep -qE '^(\.github/|factory\.yml$)' "$TMP/work.files"; then die "diff touches .github/** or factory.yml; aborting"; fi
   uvpy -m factory.guards.output_guard --file "$TMP/work.diff" --profile "$INPUTS_DIR/factory.json" >"$TMP/guard-diff.json" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -176,11 +180,68 @@ plan_gate() {
 apply_plan() {
   local f; f="$(proposal_path plan)"; validate_and_guard plan "$f"
   [ -n "$ISSUE" ] || die "plan requires ISSUE"
-  local gate hold needs_human footer
+  local gate hold needs_human split_auto footer
   gate="$(plan_gate "$f")" || die "plan-gate failed"
   hold="$(jq -er '.hold | tostring' <<<"$gate")" || die "plan-gate returned '$gate'"
-  needs_human="$(jq -r 'any(.reasons[]; . == "needs_human" or . == "empty_plan" or startswith("protected:"))' <<<"$gate")"
+  split_auto="$(jq -r '(any(.reasons[]; . == "split_to_small")) and (any(.reasons[]; . == "needs_human" or . == "invalid_split" or . == "split_depth_exceeded") | not)' <<<"$gate")"
   footer="$(amigos_footer)"
+  if [ "$split_auto" = "true" ]; then
+    local parent_depth=0 parent_trusted=false parent_type="" parent_priority="" parent_risk=""
+    local parent_body assoc plabels next_depth nsplit created=() i k title body lbls out created_refs
+    if [ -f "$INPUTS_DIR/issue.json" ]; then
+      parent_body="$(jq -r '.body // ""' "$INPUTS_DIR/issue.json")"
+      parent_depth="$(printf '%s' "$parent_body" | sed -n 's/.*<!-- *factory:split-depth \([0-9][0-9]*\) *-->.*/\1/p' | head -n1)"
+      parent_depth="${parent_depth:-0}"
+      assoc="$(jq -r '.authorAssociation // ""' "$INPUTS_DIR/issue.json")"
+      plabels="$(jq -c '.labels // []' "$INPUTS_DIR/issue.json")"
+      if author_is_trusted "$assoc" "$plabels"; then parent_trusted=true; fi
+      parent_type="$(jq -r '[.labels[] | select(. == "feature" or . == "enhancement" or . == "chore" or . == "bug" or . == "performance")] | first // empty' "$INPUTS_DIR/issue.json")"
+      parent_priority="$(jq -r '[.labels[] | select(startswith("priority:"))] | first // empty' "$INPUTS_DIR/issue.json")"
+      parent_risk="$(jq -r '[.labels[] | select(startswith("risk:"))] | first // empty' "$INPUTS_DIR/issue.json")"
+    fi
+    next_depth=$((parent_depth + 1))
+    nsplit="$(jq '.split_issues | length' "$f")"
+    if [ "$nsplit" -gt 10 ]; then warn "plan: capping split child issues at 10"; nsplit=10; fi
+    for ((i = 0; i < nsplit; i++)); do
+      title="$(jq -r ".split_issues[$i].title" "$f")"
+      body="$(jq -r ".split_issues[$i].body" "$f")"
+      for ((k = 0; k < ${#created[@]}; k++)); do body="${body//\{child:$((k + 1))\}/#${created[$k]}}"; done
+      body="$(sed -E 's/\{child:[0-9]+\}/(unresolved)/g' <<<"$body")"
+      body="$body"$'\n\n'"Part of #$ISSUE"$'\n'"<!-- factory:split-depth $next_depth -->"
+      printf '%s\n\n<!-- factory:run %s -->\n' "$body" "$RUN_ID" | sanitize >"$TMP/child.md"
+      lbls="$(jq -c ".split_issues[$i].labels" "$f" | filter_labels | jq -R . | jq -s -r \
+        --arg ptype "$parent_type" --arg pprio "$parent_priority" --arg prisk "$parent_risk" --argjson trusted "$parent_trusted" '
+        map(select((startswith("size:") | not) and (startswith("status:") | not) and . != "epic" and . != "needs-human"))
+        | . + ["status:backlog", "size:S"]
+        + (if ($ptype != "" and (any(.[]; . == "feature" or . == "enhancement" or . == "chore" or . == "bug" or . == "performance") | not)) then [$ptype] else [] end)
+        + (if ($pprio != "" and (any(.[]; startswith("priority:")) | not)) then [$pprio] else [] end)
+        + (if ($prisk != "" and (any(.[]; startswith("risk:")) | not)) then [$prisk] else [] end)
+        + (if $trusted then ["factory:accepted"] else [] end)
+        | unique | .[]' | csv)"
+      out="$(create_issue "$title" "$TMP/child.md" "$lbls")"
+      created+=("${out:-0}")
+    done
+    created_refs="$(printf '#%s\n' "${created[@]}" | paste -sd, - | sed 's/,/, /g')"
+    { printf '%s\n' "$PLAN_MARKER"
+      printf '<!-- factory:plan-files {"files":[]} -->\n'
+      jq -r --arg refs "$created_refs" --argjson n "${#created[@]}" --arg amigos "$footer" '
+        def cell: gsub("\n"; " ") | gsub("\\|"; "/");
+        "\n### Plan at a glance\n\n| | |\n|---|---|\n"
+        + "| Steps | 0 |\n"
+        + "| Files | 0 |\n"
+        + "| Needs a human | no |\n"
+        + "| Gate | split into \($n) size:S child issues: \($refs | cell) |"
+        + (if $amigos != "" then "\n| Amigos | " + $amigos + " |" else "" end) + "\n"' "$f"
+      jq -r '.plan_md' "$f" | sanitize
+      printf '\n_Factory run %s_\n' "$RUN_ID"
+    } >"$TMP/plan.md"
+    upsert_comment "$ISSUE" "$PLAN_MARKER" "$TMP/plan.md"
+    edit_labels issue "$ISSUE" "epic" "status:backlog,status:plan-review,status:in-progress,plan:approved"
+    log "plan split #$ISSUE into ${#created[@]} size:S child issue(s)"
+    return 0
+  fi
+
+  needs_human="$(jq -r 'any(.reasons[]; . == "needs_human" or . == "empty_plan" or . == "oversize_plan" or . == "invalid_split" or . == "split_depth_exceeded" or startswith("protected:"))' <<<"$gate")"
   { printf '%s\n' "$PLAN_MARKER"
     jq -r '"<!-- factory:plan-files " + ({files: .files} | tojson) + " -->"' "$f"
     # The at-a-glance block is pipeline text: real mentions, never model text.
@@ -195,6 +256,9 @@ apply_plan() {
                          "held: plan edits protected paths " + ([$gate.reasons[] | select(startswith("protected:")) | "`" + .[10:] + "`"] | join(", "))
                          + "; agents cannot edit them (factory.yml protected.paths). Make the change by hand or change the profile, then remove needs-human and set status:backlog"
                        elif any($gate.reasons[]; . == "empty_plan") then "held: the plan lists no files to change; read it, fix the issue or the profile, then remove needs-human and set status:backlog to plan again"
+                       elif any($gate.reasons[]; . == "oversize_plan") then "held: plan lists \(.files | length) files (exceeds size:S limit); split into size:S child issues, then remove needs-human and set status:backlog"
+                       elif any($gate.reasons[]; . == "split_depth_exceeded") then "held: split depth limit reached; break this issue down manually, then remove needs-human and set status:backlog"
+                       elif any($gate.reasons[]; . == "invalid_split") then "held: split must propose at least 2 size:S child issues; fix or re-plan, then remove needs-human and set status:backlog"
                        elif any($gate.reasons[]; . == "needs_human") then "held: needs_human; fix the issue, remove needs-human and set status:backlog"
                        else "held: " + ($gate.reasons | join(", ")) + "; add plan:approved to continue" end) + " |"
       + (if $amigos != "" then "\n| Amigos | " + $amigos + " |" else "" end) + "\n"' "$f"
@@ -259,7 +323,7 @@ apply_implement() {
     log "spike findings posted on #$ISSUE; issue closed (no PR)"
     return 0
   fi
-  local branch title ok prefix cur ahead existing pr_num
+  local branch title ok prefix cur ahead existing pr_num res chk chk_reason claimed_ok
   branch="$(jq -r '.branch' "$f")"
   if ! [[ "$branch" =~ ^(feat|fix)/[0-9]+-[a-z0-9-]+$ ]]; then die "branch '$branch' does not match feat|fix/<N>-<slug>"; fi
   prefix="${branch%%/*}"
@@ -291,11 +355,21 @@ apply_implement() {
   gh_retry git_auth -C "$WORK_DIR" push -u origin "$branch"
 
   title="$(jq -r '.title' "$f")"
+  res="$(result_path implement)"
+  chk="$(uvpy -m factory.policy verify-checks --proposal "$f" --result "$res" --factory "$INPUTS_DIR/factory.json")" || die "verify-checks failed"
+  ok="$(jq -er '.passed | tostring' <<<"$chk")" || die "verify-checks returned '$chk'"
+  chk_reason="$(jq -r '.reason // ""' <<<"$chk")"
+  claimed_ok="$(jq -r '.checks_passed' "$f")"
+  if [ "$claimed_ok" = "true" ] && [ "$ok" != "true" ]; then
+    warn "proposal claimed checks_passed=true but checks not verified ($chk_reason); opening as draft"
+  fi
   { jq -r '.body' "$f"
     if ! jq -r '.body' "$f" | grep -qiE "closes #$ISSUE([^0-9]|$)"; then printf '\n\nCloses #%s\n' "$ISSUE"; fi
+    if [ "$claimed_ok" = "true" ] && [ "$ok" != "true" ]; then
+      printf '\n> Note: opened as draft because checks were not verified (%s).\n' "$chk_reason"
+    fi
     printf '\n---\n_Factory run %s_\n' "$RUN_ID"
   } | sanitize >"$TMP/pr.md"
-  ok="$(jq -r '.checks_passed' "$f")"
   local args=(--repo "$TARGET_REPO" --base "$DEFAULT_BRANCH" --head "$branch" --title "$title" --body-file "$TMP/pr.md")
   if [ "$ok" != "true" ]; then args+=(--draft); fi
   pr_num="$(create_pr "$branch" "${args[@]}")" || die "pull request for $branch not created"
@@ -428,7 +502,7 @@ apply_revise() {
   (validate_and_guard revise "$f") || revise_fail "revise proposal rejected"
   [ -n "$PR" ] || die "revise requires PR"
   [ -n "$ISSUE" ] || revise_fail "revise requires ISSUE"
-  local head branch cur ahead draft prefix
+  local head branch cur ahead draft prefix res chk ok chk_reason
   head="$(jq -r '.headRefName' "$INPUTS_DIR/pr.json")"
   branch="$(jq -r '.branch' "$f")"
   if ! [[ "$head" =~ ^(feat|fix)/[0-9]+-[a-z0-9-]+$ ]]; then revise_fail "PR head '$head' does not match feat|fix/<N>-<slug>"; fi
@@ -440,19 +514,29 @@ apply_revise() {
   if [[ "${head#*/}" != "$ISSUE-"* ]]; then revise_fail "branch number must equal issue #$ISSUE"; fi
   cur="$(git -C "$WORK_DIR" rev-parse --abbrev-ref HEAD)"
   if [ "$cur" != "$head" ]; then revise_fail "work/ is on '$cur', PR head is '$head'"; fi
+  if ! git -C "$WORK_DIR" merge-base --is-ancestor "origin/$head" HEAD; then
+    revise_fail "revise branch '$head' diverged from origin/$head (non-fast-forward)"
+  fi
   ahead="$(git -C "$WORK_DIR" rev-list --count "origin/$head..HEAD")"
   [ "$ahead" -ge 1 ] || revise_fail "revise produced no commits"
   if [ -n "$(git -C "$WORK_DIR" status --porcelain)" ]; then warn "uncommitted changes in work/ are not pushed"; fi
   (guard_diff "origin/$head...HEAD") || revise_fail "revise diff rejected by the guard"
+  : >"$OUT_DIR/revise-guard-ok"
+  res="$(result_path revise)"
+  chk="$(uvpy -m factory.policy verify-checks --proposal "$f" --result "$res" --factory "$INPUTS_DIR/factory.json")" || die "verify-checks failed"
+  ok="$(jq -er '.passed | tostring' <<<"$chk")" || die "verify-checks returned '$chk'"
+  chk_reason="$(jq -r '.reason // ""' <<<"$chk")"
   # Labels first: if this fails nothing has been pushed; if the push fails the PR is already handed over.
   edit_labels pr "$PR" "revise:attempted" "revise:requested" || die "could not mark the revise attempt; nothing pushed"
   if ! gh_retry git_auth -C "$WORK_DIR" push origin "HEAD:refs/heads/$head"; then
     edit_labels pr "$PR" "needs-human" "" || true
     die "revise push failed"
   fi
-  if [ "$(jq -r '.checks_passed' "$f")" = "true" ]; then
+  if [ "$ok" = "true" ]; then
     draft="$(gh pr view "$PR" --repo "$TARGET_REPO" --json isDraft --jq .isDraft)"
     if [ "$draft" = "true" ]; then gh pr ready "$PR" --repo "$TARGET_REPO" >/dev/null; fi
+  elif [ "$(jq -r '.checks_passed' "$f")" = "true" ]; then
+    warn "revise claimed checks_passed=true but checks not verified ($chk_reason); keeping draft state"
   fi
   { printf '<!-- factory:revise -->\n\n'; jq -r '.body' "$f"; printf '\n\n_Factory run %s_\n' "$RUN_ID"; } | sanitize >"$TMP/revise.md"
   gh pr comment "$PR" --repo "$TARGET_REPO" --body-file "$TMP/revise.md" >/dev/null

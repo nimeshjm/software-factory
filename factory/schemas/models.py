@@ -41,6 +41,14 @@ class ResearchArtifact(_Base):
     research_md: str
 
 
+class PlanSplitIssue(_Base):
+    """A size:S child issue proposed during planning when the story exceeds size:S."""
+
+    title: str
+    body: str
+    labels: list[str] = Field(default_factory=list)
+
+
 class PlanArtifact(_Base):
     """Plan phase output: implementation plan with files, steps and risks."""
 
@@ -49,6 +57,7 @@ class PlanArtifact(_Base):
     steps: list[str] = Field(default_factory=list)
     risk_notes: list[str] = Field(default_factory=list)
     needs_human: bool = False
+    split_issues: list[PlanSplitIssue] = Field(default_factory=list)
 
 
 class BuildProposal(_Base):

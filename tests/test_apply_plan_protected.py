@@ -80,3 +80,19 @@ def test_any_hold_removes_an_earlier_plan_approval(tmp_path):
     (tmp_path / "go").mkdir()
     _, calls = apply(tmp_path / "go", {"hold": False, "reasons": []})
     assert not any("plan:approved" in c for c in calls if "issue edit 121" in c)
+
+
+def test_oversize_and_split_errors_hold_with_needs_human_and_drop_approval(tmp_path):
+    body, calls = apply(tmp_path, {"hold": True, "reasons": ["oversize_plan"]}, files=("a.py", "b.py", "c.py", "d.py"))
+    assert "held: plan lists 4 files (exceeds size:S limit); split into size:S child issues" in body
+    assert any("--add-label status:plan-review,needs-human" in c and "plan:approved" in c for c in calls)
+
+    (tmp_path / "inv").mkdir()
+    body2, calls2 = apply(tmp_path / "inv", {"hold": True, "reasons": ["invalid_split"]}, files=())
+    assert "held: split must propose at least 2 size:S child issues" in body2
+    assert any("--add-label status:plan-review,needs-human" in c and "plan:approved" in c for c in calls2)
+
+    (tmp_path / "deep").mkdir()
+    body3, calls3 = apply(tmp_path / "deep", {"hold": True, "reasons": ["split_depth_exceeded"]}, files=())
+    assert "held: split depth limit reached; break this issue down manually" in body3
+    assert any("--add-label status:plan-review,needs-human" in c and "plan:approved" in c for c in calls3)

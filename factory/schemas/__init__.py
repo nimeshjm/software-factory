@@ -19,6 +19,7 @@ from .models import (
     IncidentProposal,
     InlineComment,
     PlanArtifact,
+    PlanSplitIssue,
     ResearchArtifact,
     ReviewProposal,
     RunResult,
@@ -184,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "ALL_MODELS", "AgentCheck", "BuildProposal", "CiFix", "GuardEvent", "ToolCall", "Incident", "IncidentProposal",
-    "InlineComment", "PlanArtifact", "ResearchArtifact", "ReviewProposal", "RunResult", "SecurityFinding", "SecurityProposal", "SecurityResolved", "TargetProfile",
+    "InlineComment", "PlanArtifact", "PlanSplitIssue", "ResearchArtifact", "ReviewProposal", "RunResult", "SecurityFinding", "SecurityProposal", "SecurityResolved", "TargetProfile",
     "TriageProposal",
     "Usage", "VerifyBug", "VerifyProposal", "dump_schemas", "proposal_model_for",
 ]

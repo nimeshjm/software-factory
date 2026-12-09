@@ -23,6 +23,7 @@ class _P(BaseModel):
 class Limits(_P):
     max_diff_lines: int = Field(300, ge=1)
     max_diff_files: int = Field(8, ge=1)
+    max_plan_files: int = Field(3, ge=1)
     max_context_chars: int = Field(60000, ge=1000)
 
 

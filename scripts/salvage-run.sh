@@ -76,7 +76,12 @@ salvage() {
     fi
   elif [ "$phase" = "apply" ] && [ -n "$PR" ]; then
     # apply_revise owns the PR label invariant; leave labels as they were and comment on the PR.
+    # Only salvage commits when apply_revise marked the diff clean (revise-guard-ok); never push unguarded diffs.
     target=$PR kind=pr
+    if [ -f "$OUT_DIR/revise-guard-ok" ]; then
+      head="$(cat "$INPUTS_DIR/branch.txt" 2>/dev/null || git -C "$WORK_DIR" rev-parse --abbrev-ref HEAD)"
+      branch="$(save_work "$stop_reason" "origin/$head" "backup/$ISSUE-revise-attempt" committed_only || true)"
+    fi
     action='Labels left as they were.'
   elif gh issue view "$ISSUE" --repo "$TARGET_REPO" --json labels --jq '.labels[].name' | grep -qx 'status:in-progress'; then
     edit_labels issue "$ISSUE" "status:backlog" "status:in-progress" \
@@ -105,13 +110,13 @@ salvage() {
   rm -f "$tmp"
 }
 
-# save_work <stop_reason> <base ref> <branch prefix>: commit work/ and, when HEAD is ahead of the base ref,
-# push it to <prefix><k>-<stop_reason>; prints the branch name or nothing.
+# save_work <stop_reason> <base ref> <branch prefix> [committed_only]: commit work/ (unless committed_only)
+# and, when HEAD is ahead of the base ref, push it to <prefix><k>-<stop_reason>; prints the branch name or nothing.
 save_work() {
-  local reason=$1 base=$2 prefix=$3 safe ahead k n
+  local reason=$1 base=$2 prefix=$3 mode=${4:-} safe ahead k n
   safe="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_' '_')"
   if [ -z "$safe" ]; then safe=unknown; fi
-  if [ -n "$(git -C "$WORK_DIR" status --porcelain)" ]; then
+  if [ "$mode" != "committed_only" ] && [ -n "$(git -C "$WORK_DIR" status --porcelain)" ]; then
     git -C "$WORK_DIR" add -A >&2
     git -C "$WORK_DIR" -c user.name="$APP_SLUG" -c user.email="$APP_SLUG@users.noreply.github.com" \
       commit -q -m "WIP: salvage of $RUN_ID ($reason)

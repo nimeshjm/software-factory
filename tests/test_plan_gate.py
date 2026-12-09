@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from factory.policy import plan_gate
+from factory.policy import parse_split_depth, plan_gate
 from factory.policy.__main__ import main as policy_main
 from factory.schemas.target_profile import Amigos, PlanReview, TargetProfile
 
@@ -100,7 +100,10 @@ def test_plan_gate_protected_files():
     files = ["src/a.py", "package.json", ".github/workflows/ci.yml", "factory.yml", "infra/x/y.tf", ".git/config"]
     d = plan_gate([], prof, False, files)
     assert d.hold and d.reasons == ["protected:package.json", "protected:.github/workflows/ci.yml",
-                                    "protected:factory.yml", "protected:infra/x/y.tf", "protected:.git/config"]
+                                    "protected:factory.yml", "protected:infra/x/y.tf", "protected:.git/config",
+                                    "oversize_plan"]
+    assert plan_gate([], prof, False, ["package.json", ".git/config"]).reasons == [
+        "protected:package.json", "protected:.git/config"]
     d = plan_gate(["risk:high", "plan:approved"], prof, False, ["package.json"])
     assert d.hold and d.reasons == ["protected:package.json"]  # approval does not lift it
     d = plan_gate(["risk:high"], prof, True, ["package.json"])
@@ -138,3 +141,44 @@ def test_empty_plan_holds_even_when_approved_but_not_for_a_spike(tmp_path, capsy
     policy_main(["plan-gate", "--issue", issue, "--factory", factory, "--plan", plan])
     assert json.loads(capsys.readouterr().out) == {"hold": False, "reasons": []}
     assert plan_gate(["risk:low"], {}, False).hold is False  # files not passed: no empty check
+
+
+def test_oversize_plan_holds_even_when_approved_but_not_for_spike():
+    assert not plan_gate(["risk:low"], {}, False, ["a.py", "b.py", "c.py"]).hold
+    d = plan_gate(["risk:low"], {}, False, ["a.py", "b.py", "c.py", "d.py"])
+    assert d.hold and d.reasons == ["oversize_plan"]
+    d_app = plan_gate(["risk:high", "plan:approved"], {}, False, ["a.py", "b.py", "c.py", "d.py"])
+    assert d_app.hold and d_app.reasons == ["oversize_plan"]
+    assert not plan_gate(["risk:low"], {"limits": {"max_plan_files": 4}}, False, ["a.py", "b.py", "c.py", "d.py"]).hold
+    assert not plan_gate(["spike", "risk:low"], {}, False, ["a", "b", "c", "d"]).hold
+
+
+def test_split_plan_policy_and_depth():
+    for depth in (0, 1, 2):
+        d = plan_gate(["risk:high"], {}, False, [], split_count=2, split_depth=depth)
+        assert d.hold and d.reasons == ["split_to_small"]
+    d_one = plan_gate(["risk:low"], {}, False, [], split_count=1, split_depth=0)
+    assert d_one.hold and d_one.reasons == ["invalid_split"]
+    d_deep = plan_gate(["risk:low"], {}, False, [], split_count=2, split_depth=3)
+    assert d_deep.hold and d_deep.reasons == ["split_depth_exceeded"]
+    d_nh = plan_gate(["risk:high"], {}, True, [], split_count=2, split_depth=0)
+    assert d_nh.hold and d_nh.reasons == ["needs_human", "split_to_small"]
+    assert parse_split_depth(None) == 0
+    assert parse_split_depth("plain body") == 0
+    assert parse_split_depth("Part of #1\n<!-- factory:split-depth 2 -->") == 2
+
+
+def test_plan_gate_cli_split_and_depth(tmp_path, capsys):
+    factory = _write(tmp_path, "factory.json", {"plan_review": {"hold_on": ["risk:high"]}})
+    split_plan = _write(tmp_path, "split.json", {
+        "needs_human": False,
+        "files": [],
+        "split_issues": [{"title": "A", "body": "a", "labels": []}, {"title": "B", "body": "b", "labels": []}],
+    })
+    issue_d1 = _write(tmp_path, "i1.json", {"labels": ["risk:high"], "body": "<!-- factory:split-depth 1 -->"})
+    assert policy_main(["plan-gate", "--issue", issue_d1, "--factory", factory, "--plan", split_plan]) == 0
+    assert json.loads(capsys.readouterr().out) == {"hold": True, "reasons": ["split_to_small"]}
+
+    issue_d3 = _write(tmp_path, "i3.json", {"labels": ["risk:low"], "body": "<!-- factory:split-depth 3 -->"})
+    assert policy_main(["plan-gate", "--issue", issue_d3, "--factory", factory, "--plan", split_plan]) == 0
+    assert json.loads(capsys.readouterr().out) == {"hold": True, "reasons": ["split_depth_exceeded"]}

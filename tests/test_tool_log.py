@@ -40,6 +40,10 @@ def test_fetch_http_status_and_final_url():
 def test_targets():
     assert _one("web_search", {"query": "q1"}, "r")["target"] == "q1"
     assert _one("search_files", {"pattern": "foo", "path_glob": "*.py"}, "r")["target"] == "foo *.py"
+    assert _one("run_checks", {}, "checks: PASS\ntest: PASS (exit 0)")["target"] == "pass"
+    assert _one("run_checks", {}, "checks: FAIL\ntest: FAIL (exit 1)")["target"] == "fail"
+    assert _one("run_checks", {}, "run_checks: no checks configured in factory.yml")["target"] == "none"
+    assert _one("run_checks", {}, "error: boom")["target"] == ""
     assert _one("other", {"x": 1}, "r")["target"] == ""
 
 

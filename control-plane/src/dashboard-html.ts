@@ -177,6 +177,7 @@ function stageOfBlocker(b: Blocker): "gate" | "intake" | "build" | "review" | "s
   if (BUILD_KINDS.has(b.kind)) return "build";
   if (REVIEW_KINDS.has(b.kind)) return "review";
   if (b.kind === "failed-run" || b.kind === "overdue-run") {
+    if (b.linked_pr !== undefined) return "review";
     const a = runAgentOf(b);
     if (a === "builder" || a === "bug-fixer" || a === "triage") return "build";
     if (a === "reviewer" || a === "verifier") return "review";
@@ -200,6 +201,7 @@ function entityKeyOfBlocker(b: Blocker): string {
 }
 
 function flightTarget(f: FlightItem): { kind: "issue" | "pr" | "other"; num?: number } {
+  if (f.pr_number != null) return { kind: "pr", num: f.pr_number };
   const im = /^(?:issue|revise):(\d+)$/.exec(f.subject);
   if (im) return { kind: "issue", num: Number(im[1]) };
   const pm = /^pr:(\d+)$/.exec(f.subject);
@@ -440,10 +442,10 @@ function renderReviewColumn(
     consumedFlights.add(p.number);
     consumedRuns.add(p.number);
     const extraBadges: string[] = [];
-    if (p.labels.includes("revise:requested") && !p.labels.includes("revise:attempted") && primary) {
+    if (p.labels.includes("revise:requested") && !p.labels.includes("revise:attempted") && (primary || runs.length)) {
       extraBadges.push(`<span class="pill warn">revise-queued</span>`);
     }
-    if (p.is_draft && primary) extraBadges.push(`<span class="pill mute">draft</span>`);
+    if (p.is_draft && (primary || runs.length)) extraBadges.push(`<span class="pill mute">draft</span>`);
     if (primary) {
       cards.push(renderBlockerCard(primary, repo, now, { flights: fl, foldedRuns: runs, extraBadges }));
     } else if (runs.length) {
@@ -554,8 +556,10 @@ export function dashboardHtml(d: DashboardDoc): string {
   const systemBlockers = d.blocked.filter((b) => stageOfBlocker(b) === "system");
 
   const intakeFlight = d.in_flight.filter((f) => f.agent === "triage");
-  const buildFlight = d.in_flight.filter((f) => f.agent === "builder" || f.agent === "bug-fixer");
-  const reviewFlight = d.in_flight.filter((f) => f.agent === "reviewer" || f.agent === "verifier");
+  const buildFlight = d.in_flight.filter((f) => (f.agent === "builder" || f.agent === "bug-fixer") && f.pr_number == null);
+  const reviewFlight = d.in_flight.filter(
+    (f) => f.agent === "reviewer" || f.agent === "verifier" || ((f.agent === "builder" || f.agent === "bug-fixer") && f.pr_number != null),
+  );
   const otherFlight = d.in_flight.filter((f) => !["triage", "builder", "bug-fixer", "reviewer", "verifier"].includes(f.agent));
 
   const queueHtml = d.next.queue

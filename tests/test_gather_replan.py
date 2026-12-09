@@ -64,3 +64,12 @@ def test_empty_plan_on_a_spike_and_plans_without_the_marker_still_implement(run)
     assert "phases=implement\n" in output
     _, output, _ = run("<!-- factory:plan -->\nold plan without a files marker\n")
     assert "phases=implement\n" in output
+
+
+def test_approved_oversize_plan_plans_again_without_the_approval(run, tmp_path):
+    (tmp_path / "inputs" / "factory.json").write_text(json.dumps({"limits": {"max_plan_files": 3}}))
+    proc, output, labels = run(_plan(["a.ts", "b.ts", "c.ts", "d.ts"]))
+    assert "phases=research plan implement\n" in output
+    assert "plan:approved" not in labels and "risk:high" in labels
+    assert "exceeds size:S" in proc.stderr
+    assert not (tmp_path / "out" / "plan.md").exists()

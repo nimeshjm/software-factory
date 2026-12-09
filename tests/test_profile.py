@@ -14,7 +14,7 @@ from factory.schemas.target_profile import TargetProfile
 
 def test_defaults():
     p = TargetProfile()
-    assert p.limits.max_diff_lines == 300 and p.limits.max_diff_files == 8
+    assert p.limits.max_diff_lines == 300 and p.limits.max_diff_files == 8 and p.limits.max_plan_files == 3
     assert p.context_files == ["AGENTS.md", ".agents/*.md", "docs/product-spec.md"]
     assert p.deploy.workflow_name == "Deploy" and p.deploy.branch is None
     assert p.smoke.version is None and p.smoke.expect.status == 200
@@ -107,7 +107,7 @@ def test_validate_profile_cli_yaml_and_write(tmp_path, capsys):
     data = json.loads(f.read_text())
     assert data["toolchain"]["checks"] == [{"name": "test", "run": "pytest -q"}]
     assert data["smoke"]["version"] == {"path": "/version", "sha_field": "sha", "auth_header": "x-dashboard-token"}
-    assert data["limits"] == {"max_diff_lines": 300, "max_diff_files": 8, "max_context_chars": 60000}
+    assert data["limits"] == {"max_diff_lines": 300, "max_diff_files": 8, "max_plan_files": 3, "max_context_chars": 60000}
     assert "version_path" not in data["smoke"]
     assert schemas_main(["validate-profile", "--file", str(f), "--write"]) == 0  # idempotent on JSON input
     assert json.loads(f.read_text()) == data

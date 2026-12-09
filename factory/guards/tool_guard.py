@@ -36,6 +36,24 @@ BASELINE_SHELL_RULES: tuple[tuple[str, str, str], ...] = (
     ("gh_cli", r"(?:^|[\s;&|(`])gh(?:\s|$)", "the GitHub CLI is not available to agents"),
     ("sudo", r"\bsudo\b", "sudo is not allowed"),
 )
+GIT_HISTORY_DETAIL = (
+    "history-rewriting or branch-switching git commands are not allowed; "
+    "edit files with edit_file and make forward commits with git_commit"
+)
+_GIT_HISTORY_SUBCOMMANDS = frozenset({
+    "reset", "rebase", "checkout", "switch", "filter-branch", "filter-repo", "update-ref",
+})
+_GIT_VALUE_FLAGS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+    "--super-prefix", "--attr-source", "--config-env",
+})
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_GIT_HISTORY_FALLBACK: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bgit\b[^\n;&|]*\b(?:reset|rebase|checkout|switch|filter-branch|filter-repo|update-ref)\b"),
+    re.compile(r"\bgit\b[^\n;&|]*\bcommit\b[^\n;&|]*--amend\b"),
+    re.compile(r"\bgit\b[^\n;&|]*\bbranch\b[^\n;&|]*(?:\s-[a-zA-Z]*[fDdMmCc]|\s--(?:force|delete|move|copy))\b"),
+)
 USE_RUN_CHECKS_DETAIL = ("run this through run_checks (it summarises the output); "
                          "for one test use the profile's single_test hint")
 # (rule, glob, tools the rule applies to, detail)
@@ -190,6 +208,198 @@ def _rm_targets(cmd: str) -> list[str] | None:
     return found if hit else None
 
 
+def _split_segments(cmd: str) -> list[list[str]] | None:
+    try:
+        lx = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+        lx.whitespace = " \t\r"
+        lx.whitespace_split = True
+        toks = [t.lstrip("\n") for t in lx if t]
+    except ValueError:
+        return None
+    segments: list[list[str]] = []
+    cur: list[str] = []
+    for tok in toks:
+        if tok.strip(";&|()\n") == "" or tok in ("{", "}"):
+            if cur:
+                segments.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def _extract_cmd_subs(cmd: str) -> list[str]:
+    """Extract `$(...)` and backtick command substitutions outside single-quoted literals."""
+    out: list[str] = []
+    i = 0
+    n = len(cmd)
+    in_dq = False
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            j = cmd.find("'", i + 1)
+            if j == -1:
+                break
+            i = j + 1
+            continue
+        if ch == '"':
+            in_dq = not in_dq
+            i += 1
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                if cmd[j] == "\\" and j + 1 < n:
+                    j += 2
+                else:
+                    j += 1
+            if j < n:
+                out.append(cmd[i + 1:j])
+                i = j + 1
+                continue
+        if ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            sub_dq = False
+            while j < n and depth > 0:
+                c2 = cmd[j]
+                if c2 == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if c2 == "'" and not sub_dq:
+                    k = cmd.find("'", j + 1)
+                    if k == -1:
+                        break
+                    j = k + 1
+                    continue
+                if c2 == '"':
+                    sub_dq = not sub_dq
+                elif not sub_dq:
+                    if c2 == "(":
+                        depth += 1
+                    elif c2 == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(cmd[i + 2:j - 1])
+                i = j
+                continue
+        i += 1
+    return out
+
+
+def _strip_cmd_wrappers(seg: list[str]) -> tuple[list[str], list[str]]:
+    """Strip env vars and prefix wrappers; return (remaining_tokens, extra_env_split_strings)."""
+    extra_cmds: list[str] = []
+    i = 0
+    while i < len(seg):
+        tok = seg[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+            i += 1
+        elif tok in ("!", "command", "builtin", "exec", "time", "nohup"):
+            i += 1
+        elif tok == "env" or tok.endswith("/env"):
+            i += 1
+            while i < len(seg):
+                a = seg[i]
+                if a == "--":
+                    i += 1
+                    break
+                if a in _ENV_VALUE_FLAGS:
+                    if a in ("-S", "--split-string") and i + 1 < len(seg):
+                        extra_cmds.append(seg[i + 1])
+                    i += 2
+                elif a.startswith("--split-string="):
+                    extra_cmds.append(a.split("=", 1)[1])
+                    i += 1
+                elif a.startswith("-S") and len(a) > 2:
+                    extra_cmds.append(a[2:])
+                    i += 1
+                elif a.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a):
+                    i += 1
+                else:
+                    break
+        else:
+            break
+    return seg[i:], extra_cmds
+
+
+def _git_subcommand_and_args(args: list[str]) -> tuple[str | None, list[str]]:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            continue
+        if tok in _GIT_VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok, args[i + 1:]
+    return None, []
+
+
+def _check_git_history(cmd: str, depth: int = 0) -> tuple[str, str] | None:
+    if depth > 4:
+        return None
+    for sub_cmd in _extract_cmd_subs(cmd):
+        hit = _check_git_history(sub_cmd, depth + 1)
+        if hit:
+            return hit
+    segments = _split_segments(cmd)
+    if segments is None:
+        for rx in _GIT_HISTORY_FALLBACK:
+            if rx.search(cmd):
+                return "git_history", GIT_HISTORY_DETAIL
+        return None
+    for raw_seg in segments:
+        seg, extra_cmds = _strip_cmd_wrappers(raw_seg)
+        for extra in extra_cmds:
+            hit = _check_git_history(extra, depth + 1)
+            if hit:
+                return hit
+        if not seg:
+            continue
+        head = seg[0].rsplit("/", 1)[-1]
+        if head == "eval" and len(seg) > 1:
+            hit = _check_git_history(" ".join(seg[1:]), depth + 1)
+            if hit:
+                return hit
+            continue
+        if head in _SHELL_NAMES:
+            for idx, arg in enumerate(seg[1:], 1):
+                if arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]):
+                    if idx + 1 < len(seg):
+                        hit = _check_git_history(seg[idx + 1], depth + 1)
+                        if hit:
+                            return hit
+                    break
+            continue
+        if head != "git":
+            continue
+        sub, rest = _git_subcommand_and_args(seg[1:])
+        if sub in _GIT_HISTORY_SUBCOMMANDS:
+            return "git_history", GIT_HISTORY_DETAIL
+        if sub == "commit" and any(a == "--amend" or a.startswith("--amend=") for a in rest):
+            return "git_history", GIT_HISTORY_DETAIL
+        if sub == "branch":
+            for a in rest:
+                if a == "--":
+                    break
+                if a in ("--force", "--delete", "--move", "--copy"):
+                    return "git_history", GIT_HISTORY_DETAIL
+                if a.startswith("-") and not a.startswith("--") and any(ch in "fDdMmCc" for ch in a[1:]):
+                    return "git_history", GIT_HISTORY_DETAIL
+    return None
+
+
 def check_shell(command: str, workspace: Path | None = None, allowed_hosts=None,
                 profile: TargetProfile | None = None, rules: Rules | None = None) -> tuple[str, str] | None:
     """Return (rule, detail) when the command must be blocked, else None."""
@@ -200,6 +410,9 @@ def check_shell(command: str, workspace: Path | None = None, allowed_hosts=None,
             continue
         if rx.search(c):
             return name, detail
+    git_hit = _check_git_history(c)
+    if git_hit:
+        return git_hit
     if re.search(r"\b(?:curl|wget)\b", c):
         allowed = _hosts_for(allowed_hosts)
         bad = [h for h in _curl_hosts(c) if h not in allowed]

@@ -83,13 +83,15 @@ a human, keep it.
    acceptance criteria: ...") and still label. If intent is ambiguous, or the cause is infra, config or
    secrets, add `needs-human` and say in one sentence what a human must decide. Do not add `status:backlog`
    to a `needs-human` issue.
-5. `size:L`: add `epic`, `status` stays unset on the parent, and propose 3 to 10 child issues in
-   `new_issues`, each one vertical slice of size S or M with `parent` set to the parent issue number, labels
-   already set (`status:backlog`, type, `priority:*`, `risk:*`, `size:*`), and a body with: Context (one
-   paragraph), Acceptance criteria (checklist), Out of scope, and a `Depends on` line. Order children so
-   prerequisites come first. For a dependency on an existing issue write `Depends on #N`. For a dependency
-   on a sibling write `Depends on {child:K}` where K is its 1-based position in `new_issues`; the pipeline
-   substitutes the real number. Children that have no dependency write `Depends on: none`.
+5. `size:M` or `size:L` (anything larger than `size:S`: more than 3 files, more than ~100 lines, or multiple
+   concerns/modules): add `epic`, `status` stays unset on the parent, and propose 2 to 10 child issues in
+   `new_issues`, **every child `size:S`** (never `size:M` or `size:L`), each one vertical slice with `parent`
+   set to the parent issue number, labels already set (`status:backlog`, type, `priority:*`, `risk:*`,
+   `size:S`), and a body with: Context (one paragraph), Acceptance criteria (checklist), Out of scope, and a
+   `Depends on` line. Order children so prerequisites come first. For a dependency on an existing issue
+   write `Depends on #N`. For a dependency on a sibling write `Depends on {child:K}` where K is its 1-based
+   position in `new_issues`; the pipeline substitutes the real number. Children that have no dependency
+   write `Depends on: none`.
 6. Otherwise add `status:backlog` and the group labels.
 
 ## Sweep mode (no `issue_number`)
