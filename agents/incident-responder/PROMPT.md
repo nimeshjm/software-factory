@@ -62,6 +62,9 @@ before quoting; keep quotes short and in fenced blocks.
 
 ## Procedure
 1. Start from `inputs/honeycomb.json` signatures, highest `count` first. Consider at most 10 signatures.
+   Use each signature's `count`, `first_seen`, and `last_seen` from `inputs/honeycomb.json` as reported (never
+   sum across rows or treat synthetic `OTHER`/`TOTAL` rollup rows as incidents, and never substitute the 24h
+   query window when per-signature timestamps are present).
 2. For each, form a stable `signature` string: the value of the incident signature field named in the
    Target profile, or `error.type|name` when no field is named. It is the dedupe key and goes in the issue
    title.

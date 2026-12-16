@@ -273,6 +273,59 @@ def test_collect_inputs_incident_responder_skips_empty_group_by_lists(monkeypatc
     assert res_none == {"enabled": True, "liveness": None, "errors": []}
 
 
+def test_collect_inputs_filters_summary_and_zero_rows_and_extracts_timestamps(monkeypatch):
+    from datetime import datetime, timezone
+
+    seen: list[dict[str, Any]] = []
+
+    def fake_run_query(*args: Any, **kwargs: Any) -> Any:
+        spec = args[0] if args else kwargs["query_spec"]
+        seen.append(spec)
+        if spec["breakdowns"] == ["exception.slug"]:
+            # Primary yields only OTHER/TOTAL and zero-count rows -> triggers fallback.
+            return _mcp_response([
+                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "OTHER"},
+                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "TOTAL"},
+                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "stale"},
+            ])
+        return _mcp_response([
+            {
+                "COUNT": 2,
+                "MIN(event_ts)": 1796958058.53,
+                "MAX(event_ts)": 1797174058.56,
+                "error.type": "Error",
+                "name": "scheduled",
+            },
+            {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "error.type": "OTHER", "name": "OTHER"},
+            {"COUNT": 2, "MIN(event_ts)": 1796958058.53, "MAX(event_ts)": 1797174058.56, "error.type": "TOTAL", "name": "TOTAL"},
+            {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "error.type": "ZeroErr", "name": "zero"},
+        ])
+
+    monkeypatch.setattr(honeycomb, "run_query", fake_run_query)
+    now = datetime(2026, 12, 16, 6, 0, 0, tzinfo=timezone.utc)
+    res = honeycomb.collect_inputs(
+        _profile(group_by=["exception.slug"], fallback_group_by=["error.type", "name"]),
+        agent="incident-responder",
+        mcp_url="https://hc.example/mcp",
+        key="k",
+        now=now,
+    )
+    assert len(seen) == 2
+    assert seen[0]["calculated_fields"] == [{"name": "event_ts", "expression": "EVENT_TIMESTAMP()"}]
+    assert seen[0]["calculations"] == [
+        {"op": "COUNT"},
+        {"op": "MIN", "column": "event_ts"},
+        {"op": "MAX", "column": "event_ts"},
+    ]
+    assert len(res["errors"]) == 1
+    err = res["errors"][0]
+    assert err["signature"] == "Error|scheduled"
+    assert err["count"] == 2
+    assert err["first_seen"] == "2026-12-11T03:00:58Z"
+    assert err["last_seen"] == "2026-12-13T15:00:58Z"
+    assert err["sample"] == {"error.type": "Error", "name": "scheduled"}
+
+
 def test_collect_inputs_liveness_passed_flag(monkeypatch):
     def zero_run_query(*args: Any, **kwargs: Any) -> Any:
         return _mcp_response([])

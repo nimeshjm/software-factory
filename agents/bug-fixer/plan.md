@@ -55,9 +55,13 @@ Every bug fix MUST fit `size:S`: at most `limits.max_plan_files` files (default 
    missing; do not plan a guess.
 2. Set `needs_human` to true, and plan no code steps, when the cause is infrastructure or configuration
    (secrets, credentials, platform or observability settings, environment variables, the deploy workflow,
-   data repair), or when the fix touches the risk paths or keywords in the Target profile, breaks a
-   never_do rule, touches a protected path, `.github/**`, or requires regenerating files the conventions
-   say a human must produce. Put a one-line manual remedy for the human in `risk_notes`.
+   data repair), or when the fix breaks a never_do rule, touches a protected path, `.github/**`, or requires
+   regenerating files the conventions say a human must produce. Put a one-line manual remedy for the human
+   in `risk_notes`. Touching a risk path or keyword in the Target profile is **not** a reason to omit code
+   steps or set `needs_human: true` when the issue already carries `risk:high` — plan the code fix normally,
+   note the risk path/keyword in `risk_notes`, and let the pipeline hold `status:plan-review` for
+   `plan:approved` (only set `needs_human: true` for risk paths/keywords if the issue is missing
+   `risk:high`).
 3. Otherwise, check whether the fix actually fits `size:S` (at most `limits.max_plan_files` files, default 3,
    and under ~100 changed lines) — even if the issue already carries `size:S`. If it exceeds `size:S`:
    - If the issue body has `<!-- factory:split-depth 3 -->` (or higher), do NOT split further: set

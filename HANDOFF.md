@@ -1,28 +1,26 @@
 # Handoff: software factory
 
-Rewritten 2026-11-25. The history before that is in `git log` (the 2026-11-23 and 11-24 entries this replaces are in commits `79a15ec` to `2143439`). `CONTRACTS.md` is the reference for every interface named here.
+Updated 2026-12-16 (rewritten 2026-11-25). The history before that is in `git log` (the 2026-11-23 and 11-24 entries this replaces are in commits `79a15ec` to `2143439`). `CONTRACTS.md` is the reference for every interface named here.
 
-## Do next (2026-11-25; everything is committed and on `origin/main`, the Worker is deployed)
+## Do next (checked 2026-12-16 16:00 UTC; everything is committed and on `origin/main`, the Worker is deployed)
 
 **Owner decisions open**
-1. **Merge target PR 139, then send PR 138 back for a revise.** Owner rule (2026-11-25): agents may write migrations; PRs touching them are reviewed by the factory and approved only by a human. PR 139 removes `migrations/**` from the target's `protected.paths` (it stays in `risk.high_paths`, so plans stop for `plan:approved`, and outside `dark_paths`, so every such PR is `autonomy:lit`); `examples/fantasy-football/factory.yml` mirrors it, and also drops `package.json`, matching the target since PR 135. PR 138 (#108) lacks `migrations/0006_player_awards.sql` because the old rule blocked it; after 139 merges: `gh pr edit 138 -R nimeshjm/fantasy-football --remove-label needs-human --add-label revise:requested`. The revise checklist carries the reviewer's failed `acceptance` row (the missing migration).
-2. **#109 and #110: rescope or close.** Spike #107 found no source for player of the match or month (only `events[].top_element` and the dream-team flags, used since #125). Rescope them to the player-of-the-week proxy, then add `factory:accepted` (the tick shows them `author-not-trusted` until then). Epic #106 is a tracking issue only; PR 137 is closed (branch kept).
-3. **Honeycomb boards live (`factory`: `yb-Lgtn8QgrJ`, `factory-prompts`: `di-zkaisjBYm`):** both are applied and their IDs committed. Re-run `HONEYCOMB_CONFIG_KEY=... scripts/honeycomb-board.sh` once to add the clickable `factory-prompts` link in `00-header` / `28-runbook` (and optionally `--triggers` with a `Manage Triggers` key + `HONEYCOMB_RECIPIENT_ID=<id>` to enable the 2 Free-plan triggers in `docs/honeycomb/triggers.json`).
-4. **Security bugs #119 (`sharp`) and #120 (`undici`), priority 1:** they re-plan on their own (see Built 2026-11-25); approve the new plans when they post. While they are open without `needs-human` the builder waits (`bugs_first`).
-5. **Compare `paid_cost_usd` with AI Studio Spend after a week.** Cache reads are now priced at 10% of input (`cached_input`); prices are third-party listings.
-6. **Honeycomb MCP reads (issue #4):** create a read-only Honeycomb Management API key (`Model Context Protocol: Read` + `Environments: Read`), set `HONEYCOMB_QUERY_KEY` (`<KEY_ID>:<KEY_SECRET>`) via `gh secret set`, enable `honeycomb.enabled: true` in target `factory.yml` (mirroring `examples/fantasy-football/factory.yml`), and verify with `gh workflow run verifier.yml -f pr=<N> -f dry_run=true` and `gh workflow run incident-responder.yml -f dry_run=true`.
+1. **Target issue #100 (`#35` part 1, `size:S risk:high`, `status:plan-review needs-human`):** Plan posted (`src/ai/provider.ts`, `src/ai/decide.ts`, `src/ai/schemas.ts`), held with `needs-human` only because the planner set `needs_human: true` for `src/ai/**`. Approve with `gh issue edit 100 -R nimeshjm/fantasy-football --remove-label needs-human --add-label plan:approved`.
+2. **Target issues #101–#103 (`#35` parts 2–4, `size:M`/`size:L`, `status:backlog`):** Skipped as `author-not-trusted`. Add `factory:accepted` so the triage refinement loop splits them into `size:S` stories.
+3. **Target issues #109 and #110 (`#106` parts 3–4, `size:M`, `status:backlog`):** Skipped as `author-not-trusted`. Spike `#107` found no source for player of the match/month — rescope to the player-of-the-week proxy and add `factory:accepted`, or close them (allowing Epic `#106` to auto-close).
+4. **Open Dependabot PRs on target (#155, #157, #158, #140):** `#155` (`actions/setup-node` 7.1.0 → 7.2.0, `autonomy:lit`, green/mergeable — reviewer re-checks it hourly until approved/merged), `#157` (`@cloudflare/workers-types`, `autonomy:lit`), `#158` (`wrangler`, `autonomy:lit`), `#140` (`vitest` group, `needs-human`).
+5. **Factory refactoring issues (`nimeshjm/software-factory` #6–#9, filed 2026-12-08):** `#6` Python harness/prompts, `#7` control plane, `#8` scripts/workflows, `#9` test suites — none started.
+6. **Honeycomb board polish (optional):** Re-run `HONEYCOMB_CONFIG_KEY=... scripts/honeycomb-board.sh` (and optionally `--triggers` with a `Manage Triggers` key + `HONEYCOMB_RECIPIENT_ID`) if the clickable `factory-prompts` link or Free-plan triggers from `6bed088` have not yet been applied; compare `paid_cost_usd` with AI Studio Spend once any paid overflow occurs (last 14d was `$0.00`).
 
-**First live proofs to check on the next runs** (Honeycomb `software-factory` dataset, or the run log)
-- *Overload wait:* a 503 logs `[model] <id> overloaded (503); waiting 20s` and retry reason `overload_wait`, not an immediate switch. When every free model is overloaded the run stops `model_overloaded` and never shows `switching to the paid key`; only `paid_key:daily_quota` may.
-- *Prompt cuts:* builder implement's first `chat` span under about 11k input tokens (#108 was 14.8k); panel 29 shows no `open issues` section for implement, plan, revise or review; panel 27 `task_tokens` near 3.5k for builder implement.
-- *Earlier 11-24 changes, still unproven live:* `[edit_guard]` nudges on a revise that reads without editing; `read_context` in `factory.tool_call` names; tool calls above model calls in panel 24 (batched reads); `[model] <id> throttled (per minute); waiting <n>s` with no switch.
+**Live proofs verified (2026-12-02 to 2026-12-16, EU Honeycomb `factory` & `software-factory` datasets)**
+- 267 live runs with `$0.00` paid spend; `overload_wait` (90), `throttled_wait` (18), `server_error` (21), `stall` (10), and `model_overloaded` (1) stayed on the free key.
+- Prompt cuts verified: `builder / implement` first request averaged `8,370` total tokens and `2,990` `task_tokens` (down from `14.8k` total).
+- `edit_guard` nudges (`10`), `read_context` calls (`26`), and `honeycomb_query` calls (`7`, with 14 `incident-responder` and 9 `verifier` live runs) all proven live.
 
-**Built 2026-12-09 (`CONTRACTS.md` Triage size enforcement, Plan oversize refinement, Tick candidates)**
-- *End-to-end `size:S` enforcement.* Every non-spike work item must be `size:S` before builder/bug-fixer dispatch (`candidateQueue` holds `needs-split` and `awaiting-size`), and `triageCandidates` automatically dispatches `triage` (60m refinement cooldown) to refine and split oversized (`size:M`/`size:L`) or unsized items. `factory.policy.triage_gate` (`triage-normalize`) enforces `size:S` splits (depth cap 3), label inheritance, `{child:K}` remapping, and blocks unsplit oversized/unsized items from entering `status:backlog`. `factory/run.py` adds a 1-shot `plan_gate/oversize_refine` pass when `plan` exceeds `max_plan_files` or proposes `<2` split children, `render_target_profile` includes `limits`, and `apply_verify` stamps `size:S` on verification bugs.
-
-**Built 2026-11-25 (`CONTRACTS.md` Plan hold, Tick candidates)**
-- *Empty plans.* #119 and #120 failed implement twice with `no_changes`: their approved plans dated from when `package.json` was protected and listed no files. Now a plan with no files (not a spike) holds with `empty_plan` and `needs-human`; an already approved plan with no files is planned again instead of implemented; and any held plan removes `plan:approved`, so a new plan always needs a new approval. #119 and #120 need no relabel: after their backoff the next tick re-plans them, and the new plans stop for your approval.
-- *Overloaded reviews retried.* The tick re-dispatches a factory-PR review that stopped `model_overloaded`, 60 minutes later, at most 3 times in 26 h.
+**Built since 2026-11-25**
+- **2026-12-16:** Filtered Honeycomb MCP synthetic `OTHER`/`TOTAL` and zero-count rows and added `EVENT_TIMESTAMP()` `MIN`/`MAX` per-signature `first_seen`/`last_seen` timestamps in `factory/tools/honeycomb.py` + `agents/incident-responder/PROMPT.md`; tightened `agents/builder/plan.md` and `agents/bug-fixer/plan.md` so `risk:high` issues don't set `needs_human: true` purely for risk paths/keywords.
+- **2026-12-09 (`CONTRACTS.md` Triage size enforcement, Plan oversize refinement, Tick candidates):** End-to-end `size:S` enforcement. Every non-spike work item must be `size:S` before builder/bug-fixer dispatch (`candidateQueue` holds `needs-split` and `awaiting-size`), and `triageCandidates` automatically dispatches `triage` (60m refinement cooldown) to refine and split oversized (`size:M`/`size:L`) or unsized items. `factory.policy.triage_gate` (`triage-normalize`) enforces `size:S` splits (depth cap 3), label inheritance, `{child:K}` remapping, and blocks unsplit oversized/unsized items from entering `status:backlog`. `factory/run.py` adds a 1-shot `plan_gate/oversize_refine` pass when `plan` exceeds `max_plan_files` or proposes `<2` split children, `render_target_profile` includes `limits`, and `apply_verify` stamps `size:S` on verification bugs.
+- **2026-11-25 to 2026-12-09 (`fb14a3c`–`d039104`):** Honeycomb MCP runtime queries (`#4`), epic auto-close when all children are done (`53ebe43`), left-to-right flow-board `/dashboard` (`4e47b1e`, `f27d5cc`), split Honeycomb ops and prompt boards with triggers (`6bed088`), apply-failure salvage and tightened builder spike prompts (`349f788`), ignoring deleted files in merge policy counts (`dd70193`), safety/hygiene fixes PR `#10` (`6d8be2d`), sandbox-friendly verification PR `#11` (`6c86b77`), plus empty-plan hold (`empty_plan` + `needs-human`, removing `plan:approved`) and 60m overloaded-review retry (cap 3 in 26h).
 
 **Gaps known and not built**
 - `model_overloaded` failures count toward the failure cap (3 in 24 h) like any failure.
@@ -108,9 +106,9 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 | verifier | live: deploy identity plus smoke after PR 105 |
 | builder (code) | live: issue 104 went to PR 105, auto-merged dark, verified and closed with no human |
 | builder (spikes) | in progress: see below |
-| bug-fixer | not yet run (has web research) |
-| incident responder | ready for dry-run: ported to Honeycomb MCP (issue #4; needs Management API key + `honeycomb.enabled: true`) |
-| security-triage | live: daily at 06:00 UTC since 2026-10-31; created issues 118 to 121; 118 and 121 fixed, 119 and 120 open (see Do next) |
+| bug-fixer | live: fixed #118 (PR 126), #130 (PR 131), investigated #159 |
+| incident responder | live: daily at 06:00 UTC via Honeycomb MCP; filed #159 |
+| security-triage | live: daily at 06:00 UTC since 2026-10-31; created issues 118 to 121, all closed |
 
 **Web research and spikes** (details in `CONTRACTS.md`, `## Web research (web_search, fetch_url) and spikes`):
 - **Tools:** the builder and the bug-fixer have `web_search` (Tavily free tier) and `fetch_url` in research and implement. fantasy-football's `web.allowed_hosts: ["*"]` allows any public https host.
@@ -141,14 +139,13 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 | 43051531921 (bug-fixer, live, 2026-11-11, rerun) | **good**: first live bug-fixer run end to end; PR 126 opened, 118 `status:in-review` | none needed |
 | 43225593828, 43227971800, 43237920290, 43243138668, 43245862580 (live, 2026-11-12, 13:15 to 15:15) | all died in research on `gemini-3.8-flash` before any tool call: hard timeout, `ReadError`, `Deadline expired`, `high demand`; zero tokens; 107 stayed `status:backlog` and the tick retried every 15 minutes | unresponsive-model fallback in `factory/gemini.py`; per-issue failure backoff in `preflight.ts` |
 
-**Open issues on fantasy-football (checked 2026-11-22 15:30 UTC; 16 open):**
-- **130** "Dream Team endpoint: fix the response shape, boolean in_dreamteam flag and add the gameweek 11 fixture", `bug priority:2 risk:low size:S status:in-review` with **PR 131** (bug-fixer run 43499894358, 2026-11-13): CI green, reviewer approved; waits for the owner's `APPROVED` review. Blocks the builder (`bugs_first`) until it closes.
-- **119 to 121** security bugs, `needs-human`, yours (`sharp`, `undici`, `@vitest/mocker`).
-- **35, 106 and 115** epics, `status:plan-review needs-human`: read the plan comment, then `plan:approved` or relabel.
-- **116** "Remove API-Football", `risk:high size:S status:plan-review`, waits for `plan:approved`.
-- **117** "Spike other football API providers", `spike risk:low`, held with `needs-human`.
-- **108 to 110** (epic 106) and **100 to 103** (epic 35) are `author-not-trusted` (bot-filed, no `factory:accepted`).
-- Closed since the last check: **107** (spike findings, 2026-11-13), **125** (PR 129, 2026-11-13), **118** (PR 126, 2026-11-12).
+**Open issues and PRs on fantasy-football (checked 2026-12-16 16:08 UTC; 8 open issues, 4 open Dependabot PRs):**
+- **100** "Add provider-neutral cost abstraction and schema representation (#35 part 1)", `enhancement priority:2 risk:high size:S status:plan-review needs-human factory:accepted`: plan posted (`src/ai/provider.ts`, `src/ai/decide.ts`, `src/ai/schemas.ts`), waiting for `--remove-label needs-human --add-label plan:approved`.
+- **101, 102, 103** (#35 parts 2–4, `size:M`/`size:L`, `status:backlog`): `author-not-trusted` until `factory:accepted` is added (then triage refinement splits to `size:S`).
+- **109, 110** (#106 parts 3–4, `size:M`, `status:backlog`): `author-not-trusted` (rescope to player-of-the-week proxy + `factory:accepted`, or close).
+- **35, 106** (`epic`): tracking issues; auto-close once all child stories close.
+- **Dependabot PRs 155, 157, 158, 140** (`OPEN`): `#155` (`actions/setup-node`), `#157` (`@cloudflare/workers-types`), and `#158` (`wrangler`) are `autonomy:lit` and mergeable; `#140` (`vitest` group) has `needs-human`.
+- Closed 2026-12-16: **159** (transient Cloudflare D1 internal errors; 2/336 ticks, 0 errors since Dec 13).
 
 **Verification of the Plan B working tree (2026-10-30, uncommitted at the time of writing):**
 
@@ -190,7 +187,7 @@ Stack, decided by the owner: Strands Agents (Python) on the Gemini API (a free-t
 - **Approved lit PRs used to sit:** until 2026-11-12 nothing re-ran the reviewer after a human approval, so PR 126 stayed open with two approvals, green checks and a resolved thread while `bugs_first` kept the builder off 107 and 125. The control plane now maps approvals to a reviewer run; the hook still needs the event added (Do next).
 
 **Platform**
-- **Honeycomb reads:** `scripts/honeycomb-query.sh` and `factory/tools/honeycomb.py` are ported to Honeycomb's Streamable HTTP MCP server (`factory.config.json#honeycomb.mcp_url`, all plans) with `verifier` querying both `liveness` and post-deploy `errors`, `<untrusted source="honeycomb_query">` wrapping, `HONEYCOMB_CAP = 8`, and `hc[a-z](?:ik|lk|mk)_` secret guarding. Unproven live against `mcp.eu1.honeycomb.io/mcp` until the owner sets `HONEYCOMB_QUERY_KEY` (`<KEY_ID>:<KEY_SECRET>`), enables `honeycomb.enabled: true` in the target profile, and runs dry-run dispatches.
+- **Honeycomb reads:** `scripts/honeycomb-query.sh` and `factory/tools/honeycomb.py` are ported to Honeycomb's Streamable HTTP MCP server (`factory.config.json#honeycomb.mcp_url`, all plans) with `verifier` querying both `liveness` and post-deploy `errors`, `<untrusted source="honeycomb_query">` wrapping, `HONEYCOMB_CAP = 8`, and `hc[a-z](?:ik|lk|mk)_` secret guarding. Proven live against `mcp.eu1.honeycomb.io/mcp` (`fantasy-football` / `fantasy-football-agent`): 14 `incident-responder` and 9 `verifier` runs succeeded in the 2026-12-02–16 window and `incident-responder` filed `#159`.
 - **Config mirroring:** the control plane mirrors agent limits in `wrangler.jsonc` and `src/config.ts`, and `scripts/check-config-sync.sh` catches drift. Its tick must stay under the free plan's 50 subrequests.
 - **Example profile secret rule:** it treats `FANTASY_(EMAIL|PASSWORD|SESSION_COOKIE)=value` as a leak; bare variable names are allowed.
 - **Multi-target** is out of scope; the config shape allows it later.

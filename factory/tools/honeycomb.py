@@ -396,6 +396,34 @@ def _split_md_row(line: str) -> list[str]:
     return [c.strip() for c in s.split("|")]
 
 
+_SUMMARY_LABELS = frozenset({"OTHER", "TOTAL"})
+
+
+def _is_summary_row(row: dict[str, Any], breakdown_cols: list[str] | None = None) -> bool:
+    if breakdown_cols is not None:
+        if not breakdown_cols:
+            return False
+        vals = [str(row.get(c, "")).strip() for c in breakdown_cols]
+        return vals[0] in _SUMMARY_LABELS and all(v == vals[0] for v in vals)
+    if len(row) < 2:
+        return False
+    str_vals = [v.strip() for v in row.values() if isinstance(v, str)]
+    return bool(str_vals) and str_vals[0] in _SUMMARY_LABELS and all(v == str_vals[0] for v in str_vals)
+
+
+def _row_ts_iso(row: dict[str, Any], op: str, fallback: str) -> str:
+    target = f"{op}(event_ts)".lower()
+    for k, v in row.items():
+        if k.lower() == target and v is not None and not isinstance(v, bool):
+            try:
+                ts = float(v)
+                if math.isfinite(ts) and ts > 0:
+                    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (TypeError, ValueError, OverflowError, OSError):
+                pass
+    return fallback
+
+
 def _parse_markdown_table(text: str) -> list[dict[str, Any]]:
     lines = text.splitlines()
     for i in range(len(lines) - 1):
@@ -411,7 +439,10 @@ def _parse_markdown_table(text: str) -> list[dict[str, Any]]:
             cells = _split_md_row(row_line)
             if len(cells) != len(headers):
                 continue
-            rows.append({h: _coerce_cell(c) for h, c in zip(headers, cells)})
+            row = {h: _coerce_cell(c) for h, c in zip(headers, cells)}
+            if _is_summary_row(row):
+                continue
+            rows.append(row)
         if rows:
             return rows
     return []
@@ -704,15 +735,21 @@ def collect_inputs(
     else:
         err_window_s = hc.errors.window_minutes * 60
 
-    first_seen = (now - timedelta(seconds=err_window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    last_seen = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    window_first_seen = (now - timedelta(seconds=err_window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    window_last_seen = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    calc_cols = ("count", "count()", "min(event_ts)", "max(event_ts)")
 
     errors: list[dict[str, Any]] = []
     for cols in (hc.errors.group_by, hc.errors.fallback_group_by):
         if not cols:
             continue
         err_spec = {
-            "calculations": [{"op": "COUNT"}],
+            "calculated_fields": [{"name": "event_ts", "expression": "EVENT_TIMESTAMP()"}],
+            "calculations": [
+                {"op": "COUNT"},
+                {"op": "MIN", "column": "event_ts"},
+                {"op": "MAX", "column": "event_ts"},
+            ],
             "filters": list(hc.errors.filters),
             "filter_combination": "AND",
             "breakdowns": list(cols),
@@ -731,16 +768,21 @@ def collect_inputs(
         err_rows = [r.get("data", r) for r in (err_body.get("data") or {}).get("results", [])]
         built: list[dict[str, Any]] = []
         for r in err_rows:
+            if _is_summary_row(r, list(cols)):
+                continue
+            count = _row_count(r)
+            if count <= 0:
+                continue
             sig = "|".join(str(r.get(c, "") if r.get(c) is not None else "") for c in cols)
             if sig.replace("|", "") == "":
                 continue
             built.append(
                 {
                     "signature": sig,
-                    "count": _row_count(r),
-                    "first_seen": first_seen,
-                    "last_seen": last_seen,
-                    "sample": {k: v for k, v in r.items() if k.lower() not in ("count", "count()")},
+                    "count": count,
+                    "first_seen": _row_ts_iso(r, "min", window_first_seen),
+                    "last_seen": _row_ts_iso(r, "max", window_last_seen),
+                    "sample": {k: v for k, v in r.items() if k.lower() not in calc_cols},
                 }
             )
         errors = built

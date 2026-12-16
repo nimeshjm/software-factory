@@ -91,13 +91,16 @@ Every non-spike story MUST fit `size:S`: at most `limits.max_plan_files` files (
 6. Telemetry: list attributes to add and where, per the conventions. No new spans.
 7. Rollback: one line, normally "revert the PR"; for anything with a migration or deploy setting say what
    else is needed.
-8. Set `needs_human` to true when any of: the change touches the risk paths or keywords in the Target
-   profile, breaks a never_do rule, touches a protected path, `.github/**`, secrets or deploy config, or
-   adds a new external dependency or paid service; it requires regenerating files the conventions say a
-   human must produce; acceptance criteria are contradictory or unverifiable; or the research marked a
-   blocking assumption. Explain each reason in `risk_notes`. The pipeline holds every plan whose issue
-   carries a hold label (`risk:high` by default) until a human adds `plan:approved`, and holds a
-   `needs_human` plan until the human resolves it. Needing external sites or APIs inspected in a spike is none of these (see Spikes).
+8. Set `needs_human` to true when any of: the change breaks a `never_do` rule, touches a protected path,
+   `.github/**`, secrets or deploy config, or adds a new external dependency or paid service; touches a
+   risk path or keyword in the Target profile **on an issue that does not already carry `risk:high`**;
+   requires regenerating files the conventions say a human must produce; acceptance criteria are
+   contradictory or unverifiable; or the research marked a blocking assumption. Explain each reason in
+   `risk_notes`. When the issue already carries `risk:high` (or another hold label in the Target profile),
+   record any touched risk paths/keywords in `risk_notes` and `Risks`, and leave `needs_human: false`
+   unless another condition above applies — the pipeline already holds `risk:high` issues in
+   `status:plan-review` for `plan:approved`, whereas `needs_human: true` adds `needs-human` and requires an
+   extra human reset. Needing external sites or APIs inspected in a spike is none of these (see Spikes).
 
 ## Output: `PlanArtifact`
 - Spike: `files` is an empty list and `steps` lists the fetches research made, per acceptance criterion, each

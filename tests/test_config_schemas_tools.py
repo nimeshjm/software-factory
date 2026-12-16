@@ -671,6 +671,23 @@ def test_honeycomb_row_parsing_compact_and_fallbacks(monkeypatch, capsys):
     md_hr = "# Results\n| COUNT |\n| --- |\n| 0 |\n---\nMetadata: elapsed_str: 40ms\n"
     assert honeycomb.parse_query_rows({"content": [{"type": "text", "text": md_hr}]}) == [{"COUNT": 0}]
 
+    md_summary = (
+        "# Results\n"
+        "| COUNT | MIN(event_ts) | MAX(event_ts) | exception.slug |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 1 | 1796958058.53 | 1796958058.53 | cron-tick-error |\n"
+        "| 0 | 0 | 0 | OTHER |\n"
+        "| 1 | 1796958058.53 | 1796958058.53 | TOTAL |\n"
+    )
+    assert honeycomb.parse_query_rows({"content": [{"type": "text", "text": md_summary}]}) == [
+        {
+            "COUNT": 1,
+            "MIN(event_ts)": 1796958058.53,
+            "MAX(event_ts)": 1796958058.53,
+            "exception.slug": "cron-tick-error",
+        }
+    ]
+
 
 def test_skip_dirs_extended_by_profile(ws, set_prof):
     for d in ("node_modules", "build", "gen", "src"):
