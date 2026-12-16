@@ -37,8 +37,17 @@ def _append_note(comment: str | None, note: str) -> str:
     return f"{base}\n\n{note}"
 
 
+def _label_names(raw: Any) -> list[str]:
+    out: list[str] = []
+    for item in raw or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        if name is not None and str(name) != "":
+            out.append(str(name))
+    return out
+
+
 def _is_trusted(issue: dict[str, Any]) -> bool:
-    labels = issue.get("labels") or []
+    labels = _label_names(issue.get("labels"))
     return issue.get("authorAssociation") in TRUSTED_ASSOCS or "factory:accepted" in labels
 
 
@@ -164,7 +173,7 @@ def normalize_triage(
         parent = item.get("parent")
         if parent is not None:
             pnum = int(parent)
-            p_labels = [str(x) for x in (by_num[pnum].get("labels") or [])]
+            p_labels = _label_names(by_num[pnum].get("labels"))
             labels = _normalize_split_child_labels(item.get("labels") or [], p_labels, allowed_labels)
             depth_out: int | None = valid_parents[pnum]
         else:
@@ -197,7 +206,7 @@ def normalize_triage(
 
     def _normalize_issue_entry(num: int, entry: dict[str, Any]) -> dict[str, Any]:
         cur = by_num[num]
-        cur_labels = [str(x) for x in (cur.get("labels") or [])]
+        cur_labels = _label_names(cur.get("labels"))
         comment = entry.get("comment")
         comment = str(comment) if comment is not None and str(comment) != "" else None
 
@@ -289,3 +298,78 @@ def normalize_triage(
         "warnings": warnings,
         "summary": str(proposal.get("summary") or ""),
     }
+
+
+def find_triage_refinement_targets(
+    proposal: dict[str, Any],
+    open_issues: list[dict[str, Any]],
+    allowed_labels: set[str],
+    *,
+    issue_obj: dict[str, Any] | None = None,
+    target_issue: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return trusted, non-epic, non-spike, non-needs-human issues below depth cap that still need size:S or split."""
+    by_num: dict[int, dict[str, Any]] = {
+        int(item["number"]): dict(item)
+        for item in open_issues
+        if item.get("number") is not None
+    }
+    if isinstance(issue_obj, dict) and issue_obj.get("number") is not None:
+        by_num[int(issue_obj["number"])] = dict(issue_obj)
+
+    raw_new = list(proposal.get("new_issues") or [])[:MAX_NEW_ISSUES]
+    children_by_parent: dict[int, list[int]] = {}
+    for idx, item in enumerate(raw_new, 1):
+        parent = item.get("parent")
+        if parent is not None:
+            children_by_parent.setdefault(int(parent), []).append(idx)
+
+    valid_parents: set[int] = set()
+    targets_by_num: dict[int, dict[str, Any]] = {}
+    for parent, indices in children_by_parent.items():
+        p_obj = by_num.get(parent)
+        if p_obj is None or not _is_trusted(p_obj):
+            continue
+        if parse_split_depth(p_obj.get("body")) >= MAX_SPLIT_DEPTH:
+            continue
+        if len(indices) < 2:
+            targets_by_num[parent] = {"number": parent, "reason": "invalid_split", "labels": []}
+        else:
+            valid_parents.add(parent)
+
+    entries = list(proposal.get("issues") or [])
+    seen_nums: set[int] = set()
+    for entry in entries:
+        if entry.get("number") is not None:
+            seen_nums.add(int(entry["number"]))
+    if target_issue is not None and int(target_issue) not in seen_nums and int(target_issue) in by_num:
+        entries.append({"number": int(target_issue)})
+
+    evaluated: set[int] = set()
+    for entry in entries:
+        if entry.get("number") is None:
+            continue
+        num = int(entry["number"])
+        if num in evaluated or num not in by_num or num in valid_parents or num in targets_by_num:
+            continue
+        evaluated.add(num)
+        cur = by_num[num]
+        if not _is_trusted(cur) or parse_split_depth(cur.get("body")) >= MAX_SPLIT_DEPTH:
+            continue
+        cur_labels = _label_names(cur.get("labels"))
+        labels_add = _filter_add(entry.get("labels_add") or [], allowed_labels)
+        labels_remove = _filter_remove(entry.get("labels_remove") or [])
+        if "size:S" in labels_add and not (set(labels_add) & OVERSIZE_LABELS):
+            for oversize in sorted(OVERSIZE_LABELS):
+                if oversize in cur_labels and oversize not in labels_remove:
+                    labels_remove.append(oversize)
+        final = (set(cur_labels) - set(labels_remove)) | set(labels_add)
+        if "epic" in final or SPIKE in final or "needs-human" in final:
+            continue
+        oversize_present = sorted(final & OVERSIZE_LABELS)
+        if oversize_present:
+            targets_by_num[num] = {"number": num, "reason": "oversize", "labels": oversize_present}
+        elif "status:backlog" in final and "size:S" not in final:
+            targets_by_num[num] = {"number": num, "reason": "unsized", "labels": []}
+
+    return [targets_by_num[n] for n in sorted(targets_by_num)]

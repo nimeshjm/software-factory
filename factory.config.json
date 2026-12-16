@@ -68,6 +68,8 @@
     },
     "design": {
       "model_id": "gemini-3.8-flash",
+      "first_event_timeout_s": 120,
+      "overload_waits": 2,
       "fallback_model_ids": [
         "gemini-4-hydrogen",
         "gemini-3.5-flash-lite"
@@ -86,6 +88,8 @@
     },
     "review": {
       "model_id": "gemini-3.8-flash",
+      "first_event_timeout_s": 120,
+      "overload_waits": 2,
       "fallback_model_ids": [
         "gemini-4-hydrogen",
         "gemini-3.5-flash-lite"
@@ -162,7 +166,7 @@
   },
   "agents": {
     "triage": {
-      "model": "cheap",
+      "model": "strong",
       "phases": [
         "triage"
       ],

@@ -28,11 +28,15 @@ def test_resolve_overrides():
     assert imp.params["thinking_config"]["thinking_level"] == "low"
     rev = C.resolve_run_spec(cfg, "reviewer", "review")
     assert rev.model_key == "review" and rev.model_id == "gemini-3.8-flash"
+    assert rev.first_event_timeout_s == 120.0 and rev.overload_waits == 2
+    assert pl.first_event_timeout_s == 120.0 and pl.overload_waits == 2
     assert "edit_file" in imp.tools and imp.limits["turns"] == 60 and imp.timeout_minutes == 40
     bf = C.resolve_run_spec(cfg, "bug-fixer", "research")
     assert "shell_in_workspace" in bf.tools
     t = C.resolve_run_spec(cfg, "triage", "triage")
-    assert t.model_id == "gemini-3.5-flash-lite" and t.timeout_seconds == 600
+    assert t.model_key == "strong" and t.model_id == "gemini-3.5-flash-lite" and t.timeout_seconds == 600
+    assert t.params["thinking_config"]["thinking_level"] == "low"
+    assert t.params["max_output_tokens"] == 16384
     with pytest.raises(C.ConfigError):
         C.resolve_run_spec(cfg, "triage", "plan")
     with pytest.raises(C.ConfigError):

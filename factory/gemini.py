@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+import time
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -164,6 +165,7 @@ class FactoryGeminiModel(GeminiModel):
                  overload_waits: int = 3, overload_wait_s: float = 20, overload_wait_max_s: float = 60,
                  key_tiers: list[KeyTier] | None = None, paid_allowance_usd: float = 0.0,
                  prices: Prices | None = None, paid_model_ids: tuple[str, ...] | list[str] = (),
+                 deadline_monotonic: float | None = None,
                  **kwargs: Any) -> None:
         self.key_tiers = list(key_tiers or [])
         if self.key_tiers:
@@ -190,6 +192,8 @@ class FactoryGeminiModel(GeminiModel):
         self.overload_wait_s = overload_wait_s
         self.overload_wait_max_s = overload_wait_max_s
         self.overload_waits_done = 0  # 503 waits since the last content event; reset on a switch
+        self.deadline_monotonic = deadline_monotonic
+        self.clock: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], Any] = asyncio.sleep
         self.on_throttle_wait: Callable[[], None] | None = None
         self.model_ids_used: list[str] = [self.config["model_id"]]
@@ -224,11 +228,20 @@ class FactoryGeminiModel(GeminiModel):
     def _can_fall_back(self, transient: bool = False) -> bool:
         return bool(self.fallback_model_ids) or self._next_tier(transient) is not None
 
-    def _paid_held_back(self) -> bool:
-        """True when a transient failure has used up this (unpaid) tier and only a paid tier is left."""
+    def _remaining_s(self) -> float | None:
+        return None if self.deadline_monotonic is None else self.deadline_monotonic - self.clock()
+
+    def _deadline_exceeded(self) -> bool:
+        rem = self._remaining_s()
+        return rem is not None and rem <= 0
+
+    def _has_later_paid_tier(self) -> bool:
         tier = self.tier
-        return (tier is not None and not tier.paid and not self._can_fall_back(transient=True)
-                and self._can_fall_back())
+        return tier is not None and not tier.paid and any(t.paid for t in self.key_tiers[self.tier_index + 1:])
+
+    def _paid_held_back(self) -> bool:
+        """True when a transient failure has used up this (unpaid) tier and a later paid tier exists."""
+        return self._has_later_paid_tier() and not self._can_fall_back(transient=True)
 
     def _switch_tier(self, index: int, reason: str) -> None:
         old_tier, new = self.tier, self.key_tiers[index]
@@ -282,9 +295,15 @@ class FactoryGeminiModel(GeminiModel):
     def _unresponsive(self, detail: str) -> bool:
         """Count one unresponsive call; True when the threshold is hit and a fallback remains (model already switched).
 
-        Raises ModelOverloadedError when the threshold is hit on an unpaid tier whose only way on is a paid tier."""
+        Raises ModelOverloadedError when the threshold or phase deadline is hit on an unpaid tier with a later paid tier."""
         self.unresponsive_calls += 1
         self._record_retry(detail, self.unresponsive_calls)
+        if self._deadline_exceeded() and self._has_later_paid_tier():
+            print(f"[model] free models unresponsive ({detail}) at phase deadline; not using the paid key for a transient failure",
+                  file=sys.stderr, flush=True)
+            raise ModelOverloadedError(
+                f"every free model failed transiently before phase deadline (last: {self.config['model_id']} {detail}); "
+                f"the paid key is kept for daily-quota exhaustion, retry later")
         if self.unresponsive_calls < self.unresponsive_switch_after:
             return False
         if self._can_fall_back(transient=True):
@@ -300,10 +319,13 @@ class FactoryGeminiModel(GeminiModel):
         return False
 
     async def _overload_wait(self) -> bool:
-        """Wait out a 503 on the same model; False once this model's waits are used up."""
+        """Wait out a 503 on the same model; False once this model's waits are used up or past deadline."""
         if self.overload_waits_done >= self.overload_waits:
             return False
         delay = min(self.overload_wait_s * (2 ** self.overload_waits_done), self.overload_wait_max_s)
+        rem = self._remaining_s()
+        if rem is not None and delay >= rem:
+            return False
         self.overload_waits_done += 1
         self._record_retry("overload_wait", self.overload_waits_done)
         print(f"[model] {self.config['model_id']} overloaded (503); waiting {delay:.0f}s",
@@ -339,7 +361,10 @@ class FactoryGeminiModel(GeminiModel):
                         if yielded:
                             event = await inner.__anext__()
                         else:
-                            event = await asyncio.wait_for(inner.__anext__(), self.first_event_timeout_s)
+                            rem = self._remaining_s()
+                            wait_s = (self.first_event_timeout_s if rem is None
+                                      else min(self.first_event_timeout_s, max(0.0, rem)))
+                            event = await asyncio.wait_for(inner.__anext__(), wait_s)
                     except StopAsyncIteration:
                         break
                     if not yielded and held is None and "messageStart" in event:
@@ -379,14 +404,16 @@ class FactoryGeminiModel(GeminiModel):
                     continue
                 if self.throttle_waits_done < self.throttle_waits:
                     delay = throttle_delay(error, self.throttle_waits_done, self.throttle_wait_max_s)
-                    self.throttle_waits_done += 1
-                    self._record_retry("throttled_wait", self.throttle_waits_done)
-                    print(f"[model] {self.config['model_id']} throttled (per minute); waiting {delay:.0f}s",
-                          file=sys.stderr, flush=True)
-                    if self.on_throttle_wait:
-                        self.on_throttle_wait()
-                    await self.sleep(delay)
-                    continue
+                    rem = self._remaining_s()
+                    if rem is None or delay < rem:
+                        self.throttle_waits_done += 1
+                        self._record_retry("throttled_wait", self.throttle_waits_done)
+                        print(f"[model] {self.config['model_id']} throttled (per minute); waiting {delay:.0f}s",
+                              file=sys.stderr, flush=True)
+                        if self.on_throttle_wait:
+                            self.on_throttle_wait()
+                        await self.sleep(delay)
+                        continue
                 if self._unresponsive("throttled"):
                     continue
                 raise

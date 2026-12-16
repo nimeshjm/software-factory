@@ -61,11 +61,11 @@ class FakeModel(Model):
                                                                "toolUseId": f"fake_{uuid.uuid4().hex[:8]}"}}}}
             yield {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(step["input"])}}}}
             yield {"contentBlockStop": {}}
-            yield {"messageStop": {"stopReason": "tool_use"}}
+            yield {"messageStop": {"stopReason": step.get("stop_reason", "tool_use")}}
         else:
             yield {"contentBlockStart": {"start": {}}}
             yield {"contentBlockDelta": {"delta": {"text": step["text"]}}}
             yield {"contentBlockStop": {}}
-            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"messageStop": {"stopReason": step.get("stop_reason", "end_turn")}}
         yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
                             "metrics": {"latencyMs": 1}}}

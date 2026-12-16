@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from factory.policy import normalize_triage
+from factory.policy import find_triage_refinement_targets, normalize_triage
 from factory.policy.__main__ import main as policy_main
 from factory.policy.triage_gate import allowed_labels_from_config
 
@@ -211,3 +211,90 @@ def test_standalone_new_issue_without_size_s_loses_status_backlog_and_cli(tmp_pa
     assert "status:backlog" not in s1["labels"] and "factory:accepted" in s1["labels"]
     assert "status:backlog" in s2["labels"] and "size:S" in s2["labels"]
     assert "status:backlog" in s3["labels"] and "spike" in s3["labels"]
+
+
+def test_find_triage_refinement_targets_covers_oversize_unsized_invalid_and_skips():
+    allowed = _allowed()
+    open_issues = [
+        {"number": 10, "authorAssociation": "OWNER", "labels": ["feature", "size:L", "status:backlog"], "body_excerpt": ""},
+        {"number": 11, "authorAssociation": "OWNER", "labels": ["feature"], "body_excerpt": ""},
+        {"number": 12, "authorAssociation": "OWNER", "labels": ["bug", "size:M"], "body_excerpt": ""},
+        {"number": 13, "authorAssociation": "OWNER", "labels": ["feature", "size:S", "status:backlog"], "body_excerpt": ""},
+        {"number": 14, "authorAssociation": "OWNER", "labels": ["enhancement", "spike", "status:backlog"], "body_excerpt": ""},
+        {"number": 15, "authorAssociation": "OWNER", "labels": ["epic", "size:L"], "body_excerpt": ""},
+        {"number": 16, "authorAssociation": "NONE", "labels": ["feature", "size:L", "status:backlog"], "body_excerpt": ""},
+        {"number": 17, "authorAssociation": "OWNER", "labels": ["feature", "size:L", "status:backlog"], "body_excerpt": ""},
+        {"number": 18, "authorAssociation": "OWNER", "labels": ["feature", "size:M", "status:backlog"], "body_excerpt": ""},
+    ]
+    issue_obj = {
+        "number": 18,
+        "authorAssociation": "OWNER",
+        "labels": ["feature", "size:M", "status:backlog"],
+        "body": "<!-- factory:split-depth 3 -->",
+    }
+    proposal = {
+        "issues": [
+            {"number": 10, "labels_add": ["size:L", "status:backlog"], "labels_remove": []},
+            {"number": 11, "labels_add": ["status:backlog"], "labels_remove": []},
+            {"number": 12, "labels_add": ["size:S"], "labels_remove": []},
+            {"number": 13, "labels_add": ["risk:low"], "labels_remove": []},
+            {"number": 14, "labels_add": ["risk:low"], "labels_remove": []},
+            {"number": 15, "labels_add": [], "labels_remove": []},
+            {"number": 16, "labels_add": ["status:backlog"], "labels_remove": []},
+            {"number": 18, "labels_add": [], "labels_remove": []},
+        ],
+        "new_issues": [
+            {"title": "Only one", "body": "a", "labels": ["size:S"], "parent": 17},
+        ],
+        "summary": "mixed",
+    }
+    targets = find_triage_refinement_targets(proposal, open_issues, allowed, issue_obj=issue_obj)
+    assert targets == [
+        {"number": 10, "reason": "oversize", "labels": ["size:L"]},
+        {"number": 11, "reason": "unsized", "labels": []},
+        {"number": 17, "reason": "invalid_split", "labels": []},
+    ]
+
+    # target_issue omitted from proposal.issues is still flagged when oversize or unsized
+    omitted = find_triage_refinement_targets(
+        {"issues": [], "new_issues": [], "summary": "empty"},
+        [{"number": 102, "authorAssociation": "OWNER", "labels": ["feature", "size:L", "status:backlog"]}],
+        allowed,
+        target_issue=102,
+    )
+    assert omitted == [{"number": 102, "reason": "oversize", "labels": ["size:L"]}]
+
+    omitted_unsized = find_triage_refinement_targets(
+        {"issues": [], "new_issues": [], "summary": "empty"},
+        [{"number": 103, "authorAssociation": "OWNER", "labels": ["feature", "status:backlog"]}],
+        allowed,
+        target_issue=103,
+    )
+    assert omitted_unsized == [{"number": 103, "reason": "unsized", "labels": []}]
+
+    # Oversize without status:backlog, conflicting size:S+size:M, and invalid_split on untrusted/depth-3 parents
+    edge_targets = find_triage_refinement_targets(
+        {
+            "issues": [
+                {"number": 20, "labels_add": ["risk:low"], "labels_remove": []},
+                {"number": 21, "labels_add": ["size:S", "size:M"], "labels_remove": []},
+            ],
+            "new_issues": [
+                {"title": "Untrusted child", "body": "a", "labels": ["size:S"], "parent": 22},
+                {"title": "Depth 3 child", "body": "b", "labels": ["size:S"], "parent": 23},
+            ],
+            "summary": "edges",
+        },
+        [
+            {"number": 20, "authorAssociation": "OWNER", "labels": ["feature", "size:M"]},
+            {"number": 21, "authorAssociation": "OWNER", "labels": ["feature", "size:M"]},
+            {"number": 22, "authorAssociation": "NONE", "labels": ["feature", "size:L"]},
+            {"number": 23, "authorAssociation": "OWNER", "labels": ["feature", "size:L"],
+             "body": "<!-- factory:split-depth 3 -->"},
+        ],
+        allowed,
+    )
+    assert edge_targets == [
+        {"number": 20, "reason": "oversize", "labels": ["size:M"]},
+        {"number": 21, "reason": "oversize", "labels": ["size:M"]},
+    ]

@@ -95,3 +95,58 @@ def test_model_overloaded_stop_reason(tmp_path, ws, monkeypatch):
                        "--out", str(out), "--dry-run", "--fake-model"])
     res = json.loads((out / "result.json").read_text())
     assert rc == 1 and res["stop_reason"] == "model_overloaded"
+
+
+def test_explicit_model_errors_win_over_latency_hard_timeout(tmp_path, ws, monkeypatch):
+    from factory.gemini import ModelBillingError, ModelOverloadedError, ModelPaidBudgetError
+    from factory.guards.latency_guard import LatencyGuard
+
+    orig_start = LatencyGuard.start
+
+    def mark_hard(self, agent):
+        orig_start(self, agent)
+        self.hard_fired = True
+
+    monkeypatch.setattr(LatencyGuard, "start", mark_hard)
+
+    for idx, (exc, expected) in enumerate((
+        (ModelOverloadedError("every free model failed transiently"), "model_overloaded"),
+        (ModelBillingError("Gemini billing blocked: 402"), "billing_blocked"),
+        (ModelPaidBudgetError("paid allowance spent"), "paid_budget"),
+        (RuntimeError("boom"), "timeout"),
+    )):
+        sub = tmp_path / f"case_{idx}"
+        sub.mkdir()
+        monkeypatch.setenv("FACTORY_RUN_ID", f"r-prec-{idx}")
+
+        def fire_hard_then_raise(err):
+            async def _stream(self, *a, **k):
+                raise err
+                yield  # pragma: no cover
+            return _stream
+
+        monkeypatch.setattr(FakeModel, "stream", fire_hard_then_raise(exc))
+        out = sub / "out"
+        rc = run_mod.main(["--agent", "triage", "--phase", "triage", "--inputs", str(_inputs(sub)),
+                           "--out", str(out), "--dry-run", "--fake-model"])
+        res = json.loads((out / "result.json").read_text())
+        assert rc == 1 and res["stop_reason"] == expected, (expected, res)
+
+
+def test_run_passes_deadline_monotonic_to_build_model(tmp_path, ws, monkeypatch):
+    seen: list[float | None] = []
+    real_build = run_mod._build_model
+
+    def spy_build(spec, fake, cfg=None, deadline_monotonic=None):
+        seen.append(deadline_monotonic)
+        return real_build(spec, True, cfg, deadline_monotonic=deadline_monotonic)
+
+    monkeypatch.setattr(run_mod, "_build_model", spy_build)
+    monkeypatch.setenv("FACTORY_RUN_ID", "r-dl")
+    out = tmp_path / "out"
+    rc = run_mod.main([
+        "--agent", "triage", "--phase", "triage",
+        "--inputs", str(_inputs(tmp_path)), "--out", str(out), "--dry-run", "--fake-model",
+    ])
+    assert rc == 0
+    assert len(seen) == 1 and isinstance(seen[0], float) and seen[0] > 0

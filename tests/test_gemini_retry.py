@@ -609,3 +609,71 @@ def test_cache_reads_are_priced_at_the_cached_rate():
     assert request_cost_usd("m", usage, prices) == pytest.approx(0.2 + 0.2)
     assert request_cost_usd("n", usage, prices) == pytest.approx(0.2 + 0.08)  # default 10% of input
     assert request_cost_usd("m", {"inputTokens": 10, "cacheReadInputTokens": 99}, prices) == pytest.approx(10 * 0.25 / 1e6)
+
+
+def test_deadline_skips_overload_and_throttle_waits_and_raises_overloaded(monkeypatch):
+    # Remaining time is 10s, which is <= overload_wait_s (20s) and throttle delay (15s), so no sleep occurs.
+    now = 100.0
+    errs = [_server_error(503, "UNAVAILABLE"), _quota_error(MINUTE)]
+    model, used = _tier_model(monkeypatch, errs, [FREE, PAID], fallbacks=())
+    model.overload_waits = 3
+    model.throttle_waits = 3
+    model.deadline_monotonic = 110.0
+    model.clock = lambda: now
+    slept: list[float] = []
+
+    async def no_sleep(delay):
+        slept.append(delay)
+
+    model.sleep = no_sleep
+    with pytest.raises(ModelThrottledException):
+        _drain(model)
+    assert slept == [] and model.unresponsive_calls == 1
+    with pytest.raises(ModelOverloadedError, match="paid key is kept"):
+        _drain(model)
+    assert slept == [] and used == [("kf", "a"), ("kf", "a")]
+
+
+def test_deadline_exceeded_surfaces_model_overloaded_immediately_on_free_tier(monkeypatch):
+    # Even before unresponsive_switch_after is hit on all models, exceeding the deadline raises ModelOverloadedError
+    used = []
+    now = [99.0]
+
+    async def slow_503(self, *a, **k):
+        used.append((self.client_args["api_key"], self.config["model_id"]))
+        now[0] = 101.0  # deadline expires while the request is failing
+        raise _server_error(503, "UNAVAILABLE")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(GeminiModel, "stream", slow_503)
+    model = FactoryGeminiModel(key_tiers=[FREE, PAID], model_id="a", fallback_model_ids=["b"],
+                               overload_waits=3, deadline_monotonic=100.0)
+    model.clock = lambda: now[0]
+    with pytest.raises(ModelOverloadedError, match="before phase deadline"):
+        _drain(model)
+    assert used == [("kf", "a")]
+
+
+def test_deadline_caps_first_event_timeout(monkeypatch):
+    async def stalls(self, *a, **k):
+        yield {"messageStart": {"role": "assistant"}}
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(GeminiModel, "stream", stalls)
+    model = FactoryGeminiModel(key_tiers=[FREE, PAID], model_id="a", fallback_model_ids=["b"],
+                               first_event_timeout_s=150.0, deadline_monotonic=100.05)
+    model.clock = lambda: 100.0
+    with pytest.raises(ModelThrottledException, match="no response within"):
+        _drain(model)
+    assert model.unresponsive_calls == 1
+
+
+def test_zero_paid_allowance_still_raises_model_overloaded_on_transient_exhaustion(monkeypatch):
+    errs = [_quota_error(MINUTE)] * 4
+    model, used = _tier_model(monkeypatch, errs, [FREE, PAID], allowance=0.0)
+    for _ in range(2):
+        with pytest.raises(ModelThrottledException):
+            _drain(model)
+    with pytest.raises(ModelOverloadedError, match="paid key is kept"):
+        _drain(model)
+    assert used == [("kf", "a"), ("kf", "a"), ("kf", "b"), ("kf", "b")]

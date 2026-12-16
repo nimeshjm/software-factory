@@ -20,6 +20,7 @@ from .guards.budget_guard import BudgetGuard
 from .guards.edit_guard import EditGuard
 from .guards.output_guard import redact, scan_obj
 from .policy.plan_gate import INVALID_SPLIT, MAX_SPLIT_DEPTH, OVERSIZE_PLAN, parse_split_depth, plan_gate
+from .policy.triage_gate import allowed_labels_from_config, find_triage_refinement_targets
 from .tools.context import set_context_dir
 from .tools.profile import set_profile
 from .prompts import build_task_message, load_system_prompt, split_context
@@ -31,16 +32,50 @@ FINALIZE_PROMPT = (
     "call it once now. Then emit the final structured proposal based on what you have, marking in notes what is "
     "incomplete. Do not call any other tool.")
 
+MAX_TOKENS_RECOVER_PROMPT = (
+    "Your previous response was truncated at the per-response output token limit (MaxTokensReachedException), "
+    "so any incomplete tool call from that message was discarded. Continue from your partial progress in smaller "
+    "incremental edits or shorter responses, or if your edits are ready (or budget is nearly spent), call git_commit "
+    "if needed and emit the final structured proposal now.")
+
+MAX_TOKENS_FINALIZE_PROMPT = (
+    "Your previous response hit the per-response output token limit and your phase budget is nearly spent. "
+    "If you have uncommitted changes and git_commit is available, call it once now, then emit a concise final "
+    "structured proposal marking in notes what is incomplete. Do not call any other tool.")
+
+
+def _load_json_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _load_json_list(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _optional_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool) or val == "":
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
 
 def _issue_body(inputs: Path) -> str:
-    p = inputs / "issue.json"
-    if not p.is_file():
-        return ""
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return str(data.get("body") or "") if isinstance(data, dict) else ""
-    except (OSError, ValueError):
-        return ""
+    data = _load_json_dict(inputs / "issue.json")
+    return str(data.get("body") or "") if data else ""
 
 
 def plan_refinement_prompt(reasons: list[str], files: list[str], max_files: int) -> str:
@@ -58,6 +93,91 @@ def plan_refinement_prompt(reasons: list[str], files: list[str], max_files: int)
         "first, each with `title`, `labels` including `size:S`, and `body` with Context, Acceptance criteria, Out of "
         "scope, and `Depends on`), setting `files: []` and `steps: []`. Emit the revised `PlanArtifact` now."
     )
+
+
+def triage_refinement_prompt(targets: list[dict[str, Any]], max_files: int) -> str:
+    """Prompt for the one-shot in-session refinement when triage leaves a trusted issue oversize or unsized."""
+    lines: list[str] = []
+    for t in targets:
+        num = t["number"]
+        reason = t["reason"]
+        if reason == "invalid_split":
+            lines.append(f"- #{num}: proposed fewer than 2 child issues (`invalid_split`).")
+        elif reason == "oversize":
+            lbls = ", ".join(t.get("labels") or []) or "size:M/size:L"
+            lines.append(f"- #{num}: still carries {lbls} without a valid split (`oversize`).")
+        else:
+            lines.append(f"- #{num}: sets `status:backlog` without `size:S` (`unsized`).")
+    summary = "\n".join(lines)
+    return (
+        "The following trusted issue(s) cannot enter `status:backlog` as proposed and would be rejected to "
+        "`needs-human`:\n"
+        f"{summary}\n"
+        f"For each listed issue, either: (a) split it into 2 to 10 `size:S` vertical-slice child issues in "
+        f"`new_issues` (with `parent` set to the issue number, labels including `size:S` and `status:backlog`, and "
+        f"Context / Acceptance criteria / Out of scope / `Depends on`), adding `epic` and removing `status:backlog` on "
+        f"the parent; OR (b) if it genuinely fits `size:S` (at most {max_files} files, ~100 changed lines, one "
+        "vertical slice), add `size:S` (removing `size:M`/`size:L`) and state why in `comment`; OR (c) if intent is "
+        "genuinely ambiguous, add `needs-human` and remove `status:backlog`. Emit the revised `TriageProposal` now."
+    )
+
+
+def _remaining_limits(spec_limits: dict[str, int], metrics: Any) -> tuple[dict[str, int], bool]:
+    """Compute remaining phase limits after a partial invocation and whether budget is already near/exhausted."""
+    rem = dict(spec_limits)
+    near_or_exhausted = False
+    cycles = int(getattr(metrics, "cycle_count", 0) or 0)
+    used = _metrics_usage(metrics)
+    if "turns" in spec_limits:
+        left_turns = int(spec_limits["turns"]) - cycles
+        if left_turns <= 3:
+            near_or_exhausted = True
+        rem["turns"] = max(1, left_turns)
+    for limit_key, usage_key in (("total_tokens", "total_tokens"), ("output_tokens", "output_tokens")):
+        if limit_key in spec_limits:
+            left = int(spec_limits[limit_key]) - used[usage_key]
+            if left <= 0:
+                near_or_exhausted = True
+            rem[limit_key] = max(1, left)
+    return rem, near_or_exhausted
+
+
+def _is_max_tokens_error(e: BaseException) -> bool:
+    """True when a `strands.types.exceptions.MaxTokensReachedException` is anywhere in the exception chain."""
+    from strands.types.exceptions import MaxTokensReachedException
+
+    seen: set[int] = set()
+    cur: BaseException | None = e
+    while cur is not None and id(cur) not in seen:
+        if isinstance(cur, MaxTokensReachedException):
+            return True
+        seen.add(id(cur))
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _invoke_with_max_tokens_recovery(agent: Any, task: str, spec_limits: dict[str, int], model_cls: type[Any],
+                                     quota: QuotaGuard, latency: LatencyGuard, budget: BudgetGuard,
+                                     log: GuardLog) -> Any:
+    """Run primary agent invocation, allowing one bounded recovery turn on MaxTokensReachedException."""
+    from strands.types.exceptions import MaxTokensReachedException
+
+    try:
+        return agent(task, limits=spec_limits, structured_output_model=model_cls)
+    except MaxTokensReachedException:
+        if latency.hard_fired or quota.capped or quota.calls >= quota.max_model_calls:
+            log.record("budget_guard", "max_tokens_exhausted", f"calls={quota.calls}")
+            raise
+        rem, near_or_exhausted = _remaining_limits(spec_limits, getattr(agent, "event_loop_metrics", None))
+        finalize_mode = latency.nudged or budget.nudged or near_or_exhausted
+        prompt = MAX_TOKENS_FINALIZE_PROMPT if finalize_mode else MAX_TOKENS_RECOVER_PROMPT
+        limits = {"turns": 3} if finalize_mode else rem
+        log.record("budget_guard", "max_tokens_recover", f"attempt=1;calls={quota.calls}")
+        try:
+            return agent(prompt, limits=limits, structured_output_model=model_cls)
+        except MaxTokensReachedException:
+            log.record("budget_guard", "max_tokens_exhausted", f"attempt=1;calls={quota.calls}")
+            raise
 
 
 def _no_changes_error(log: GuardLog) -> str:
@@ -106,7 +226,8 @@ def inline_context_for(context: dict[str, Any], phase: str) -> list[str] | None:
     return list(default) if default is not None else None
 
 
-def _build_model(spec, fake: bool, cfg: dict[str, Any] | None = None):
+def _build_model(spec, fake: bool, cfg: dict[str, Any] | None = None,
+                 deadline_monotonic: float | None = None):
     if fake:
         from .fake_model import FakeModel
 
@@ -128,7 +249,8 @@ def _build_model(spec, fake: bool, cfg: dict[str, Any] | None = None):
                               throttle_waits=spec.throttle_waits, throttle_wait_max_s=spec.throttle_wait_max_s,
                               overload_waits=spec.overload_waits, overload_wait_s=spec.overload_wait_s,
                               overload_wait_max_s=spec.overload_wait_max_s,
-                              paid_model_ids=spec.paid_model_ids)
+                              paid_model_ids=spec.paid_model_ids,
+                              deadline_monotonic=deadline_monotonic)
 
 
 def _usage(res) -> dict[str, int]:
@@ -256,7 +378,8 @@ def run(args: argparse.Namespace) -> int:
         tool_names = list(spec.tools)
         if split_context(inputs, profile, inline_ctx)[1] and "read_context" not in tool_names:
             tool_names.append("read_context")  # some context files are listed, not inlined: let the agent read them
-        model = _build_model(spec, args.fake_model, cfg)
+        deadline_monotonic = started + max(0.0, spec.timeout_seconds - min(15.0, spec.timeout_seconds * 0.05))
+        model = _build_model(spec, args.fake_model, cfg, deadline_monotonic=deadline_monotonic)
         model_ids_used = getattr(model, "model_ids_used", None)
         if model_ids_used is not None:
             result.model_ids_used = model_ids_used
@@ -275,7 +398,7 @@ def run(args: argparse.Namespace) -> int:
             **build_context_kwargs(spec.context),
         )
         task = build_task_message(inputs, args.agent, args.phase, [out], profile, context_globs=inline_ctx)
-        res = agent(task, limits=spec.limits, structured_output_model=model_cls)
+        res = _invoke_with_max_tokens_recovery(agent, task, spec.limits, model_cls, quota, latency, budget, log)
         if needs_finalize(res.stop_reason, res.structured_output is not None, latency.nudged or budget.nudged):
             first_stop = res.stop_reason
             log.record("budget_guard", "finalize", first_stop)
@@ -321,6 +444,40 @@ def run(args: argparse.Namespace) -> int:
                             and isinstance(refined.structured_output, model_cls)):
                         res = refined
 
+        if (args.agent == "triage" and args.phase == "triage" and not latency.hard_fired
+                and res.stop_reason in ("end_turn", "tool_use") and isinstance(res.structured_output, model_cls)):
+            issue_obj = _load_json_dict(inputs / "issue.json")
+            open_issues = _load_json_list(inputs / "issues.json")
+            target_issue = _optional_int(run_json.get("issue_number"))
+            if target_issue is None and issue_obj is not None:
+                target_issue = _optional_int(issue_obj.get("number"))
+            targets = find_triage_refinement_targets(
+                res.structured_output.model_dump(mode="json"),
+                open_issues,
+                allowed_labels_from_config(cfg),
+                issue_obj=issue_obj,
+                target_issue=target_issue,
+            )
+            if targets and quota.calls < quota.max_model_calls and not quota.capped:
+                detail = ",".join(f"#{t['number']}:{t['reason']}" for t in targets)
+                log.record("triage_gate", "oversize_refine", detail)
+                try:
+                    refined = agent(
+                        triage_refinement_prompt(targets, profile.limits.max_plan_files),
+                        limits={"turns": 4},
+                        structured_output_model=model_cls,
+                    )
+                except Exception as refine_err:  # noqa: BLE001 - keep valid original proposal unless fatal guard/billing
+                    if (latency.hard_fired or _in_chain(refine_err, "ModelBillingError")
+                            or _in_chain(refine_err, "ModelPaidBudgetError")
+                            or _in_chain(refine_err, "ModelOverloadedError")):
+                        raise
+                    log.record("triage_gate", "oversize_refine_fallback", type(refine_err).__name__)
+                else:
+                    if (not latency.hard_fired and refined.stop_reason in ("end_turn", "tool_use")
+                            and isinstance(refined.structured_output, model_cls)):
+                        res = refined
+
         result.stop_reason = res.stop_reason
         result.cycles = int(res.metrics.cycle_count)
         usage = _usage(res)
@@ -355,16 +512,18 @@ def run(args: argparse.Namespace) -> int:
                     _write(out, "plan.md", clean["plan_md"])
     except BaseException as e:  # noqa: BLE001 - result.json must always be written
         result.success = False
-        if latency is not None and latency.hard_fired:
-            result.stop_reason = "timeout"
-        elif quota is not None and quota.capped:
-            result.stop_reason = "quota_cap"
-        elif _in_chain(e, "ModelBillingError"):
+        if _in_chain(e, "ModelBillingError"):
             result.stop_reason = "billing_blocked"
         elif _in_chain(e, "ModelPaidBudgetError"):
             result.stop_reason = "paid_budget"
         elif _in_chain(e, "ModelOverloadedError"):
             result.stop_reason = "model_overloaded"
+        elif latency is not None and latency.hard_fired:
+            result.stop_reason = "timeout"
+        elif quota is not None and quota.capped:
+            result.stop_reason = "quota_cap"
+        elif _is_max_tokens_error(e):
+            result.stop_reason = "max_tokens"
         else:
             result.stop_reason = "exception"
         result.error = redact(f"{type(e).__name__}: {e}")[:1000]
