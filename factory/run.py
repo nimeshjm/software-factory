@@ -13,16 +13,19 @@ from pathlib import Path
 from typing import Any
 
 from . import telemetry
-from .config import (ROOT, ProfileError, apply_spike_model, issue_labels, load_config, load_profile,
+from .config import (ROOT, WEB_TOOLS, ProfileError, apply_spike_model, issue_labels, load_config, load_profile,
                      resolve_run_spec)
 from .guards import ContextGuard, GuardLog, LatencyGuard, PromptStats, QuotaGuard, ToolCallLog, ToolGuard, build_context_kwargs
 from .guards.budget_guard import BudgetGuard
 from .guards.edit_guard import EditGuard
 from .guards.output_guard import redact, scan_obj
+from .guards.read_dedupe import ReadDedupeGuard
 from .policy.plan_gate import INVALID_SPLIT, MAX_SPLIT_DEPTH, OVERSIZE_PLAN, parse_split_depth, plan_gate
+from .policy.short_circuit import short_circuit_proposal
 from .policy.triage_gate import allowed_labels_from_config, find_triage_refinement_targets
 from .tools.context import set_context_dir
 from .tools.profile import set_profile
+from .tools.workspace import workspace_root
 from .prompts import build_task_message, load_system_prompt, split_context
 from .schemas import GuardEvent, RunResult, ToolCall, proposal_model_for
 from .schemas.models import ModelSwitch
@@ -189,6 +192,16 @@ def _no_changes_error(log: GuardLog) -> str:
     return "implement proposed no file changes and no findings" + "".join(f"; blocked: {d}" for d in details[:2])
 
 
+def tools_for_run(agent: str, phase: str, spec_tools: list[str], labels: set[str], has_extra_context: bool) -> list[str]:
+    """Effective tool list for this run: drop web tools in implement/revise (except builder spike implement) and add read_context if needed."""
+    tools = list(spec_tools)
+    if phase in ("implement", "revise") and not (agent == "builder" and phase == "implement" and "spike" in labels):
+        tools = [t for t in tools if t not in WEB_TOOLS]
+    if has_extra_context and "read_context" not in tools:
+        tools.append("read_context")  # some context files are listed, not inlined: let the agent read them
+    return tools
+
+
 def needs_finalize(stop_reason: str, has_proposal: bool, nudged: bool) -> bool:
     """One more short invocation when the first ended without a proposal after a nudge or on a token/turn limit."""
     if has_proposal:
@@ -350,8 +363,22 @@ def run(args: argparse.Namespace) -> int:
             return 1
         set_profile(profile)
         set_context_dir(inputs / "context")
-        spec = apply_spike_model(cfg, resolve_run_spec(cfg, args.agent, args.phase), issue_labels(inputs))
+        labels = set(issue_labels(inputs))
+        spec = apply_spike_model(cfg, resolve_run_spec(cfg, args.agent, args.phase), sorted(labels))
         model_cls = proposal_model_for(args.agent, args.phase)
+        sc = short_circuit_proposal(args.agent, args.phase, inputs)
+        if sc is not None:
+            clean, findings = scan_obj(sc.model_dump(mode="json"), profile)
+            if findings:
+                result.stop_reason = "exception"
+                result.error = f"output_guard blocked secret patterns: {', '.join(findings)}"
+                log.record("output_guard", "secret_in_output", ", ".join(findings))
+                return 1
+            _write(out, "proposal.json", json.dumps(clean, indent=2))
+            log.record("short_circuit", args.agent, "zero_work")
+            result.success = True
+            result.stop_reason = "no_work"
+            return 0
         telemetry.setup(str(run_id), args.agent, args.phase, run_json.get("issue_number"))
 
         from strands import Agent
@@ -363,21 +390,28 @@ def run(args: argparse.Namespace) -> int:
         budget = BudgetGuard(spec.limits, spec.max_model_calls, quota, log,
                              soft_fraction=float(spec.context.get("budget_soft_fraction", 0.85)))
         tool_log = ToolCallLog()
-        hooks = [ToolGuard(log, profile), tool_log, quota, latency, budget, PromptStats(),
+        hooks = [ToolGuard(log, profile), ReadDedupeGuard(log), tool_log, quota, latency, budget, PromptStats(),
                  ContextGuard(int(spec.context.get("tool_result_max_chars", 20000)), log)]
+        edit_guard: EditGuard | None = None
         if args.agent in ("builder", "bug-fixer"):
-            hooks.append(EditGuard(args.phase, spec.limits, log,
-                                   token_fraction=float(spec.context.get("edit_nudge_fraction", 0.35)),
-                                   read_limit=int(spec.context.get("edit_read_limit", 12))))
+            edit_guard = EditGuard(
+                args.phase,
+                spec.limits,
+                log,
+                token_fraction=float(spec.context.get("edit_nudge_fraction", 0.35)),
+                read_limit=int(spec.context.get("edit_read_limit", 12)),
+                is_spike=(args.agent == "builder" and args.phase == "implement" and "spike" in labels),
+                hard_turn_fraction=float(spec.context.get("edit_hard_turn_fraction", 0.6)),
+            )
+            hooks.append(edit_guard)
         trace_attrs: dict[str, Any] = {"gen_ai.conversation.id": str(run_id), "factory.run_id": str(run_id), "factory.agent": args.agent,
                                        "factory.phase": args.phase, "factory.model": spec.model_key, "factory.model_id": spec.model_id,
                                        "factory.dry_run": bool(args.dry_run)}
         if run_json.get("issue_number") is not None:
             trace_attrs["work_tracker.issue_id"] = str(run_json["issue_number"])
         inline_ctx = inline_context_for(spec.context, args.phase)
-        tool_names = list(spec.tools)
-        if split_context(inputs, profile, inline_ctx)[1] and "read_context" not in tool_names:
-            tool_names.append("read_context")  # some context files are listed, not inlined: let the agent read them
+        tool_names = tools_for_run(args.agent, args.phase, spec.tools, labels,
+                                   bool(split_context(inputs, profile, inline_ctx)[1]))
         deadline_monotonic = started + max(0.0, spec.timeout_seconds - min(15.0, spec.timeout_seconds * 0.05))
         model = _build_model(spec, args.fake_model, cfg, deadline_monotonic=deadline_monotonic)
         model_ids_used = getattr(model, "model_ids_used", None)
@@ -397,9 +431,18 @@ def run(args: argparse.Namespace) -> int:
             trace_attributes=trace_attrs,
             **build_context_kwargs(spec.context),
         )
-        task = build_task_message(inputs, args.agent, args.phase, [out], profile, context_globs=inline_ctx)
+        task = build_task_message(
+            inputs,
+            args.agent,
+            args.phase,
+            [out],
+            profile,
+            context_globs=inline_ctx,
+            workspace=workspace_root() if os.environ.get("WORKSPACE") else None,
+        )
         res = _invoke_with_max_tokens_recovery(agent, task, spec.limits, model_cls, quota, latency, budget, log)
-        if needs_finalize(res.stop_reason, res.structured_output is not None, latency.nudged or budget.nudged):
+        if (not (edit_guard is not None and edit_guard.hard_stopped)
+                and needs_finalize(res.stop_reason, res.structured_output is not None, latency.nudged or budget.nudged)):
             first_stop = res.stop_reason
             log.record("budget_guard", "finalize", first_stop)
             res = agent(FINALIZE_PROMPT, limits={"turns": 3}, structured_output_model=model_cls)
@@ -486,6 +529,9 @@ def run(args: argparse.Namespace) -> int:
         if latency.hard_fired:
             result.stop_reason = "timeout"
             result.error = "latency_guard hard timeout"
+        elif edit_guard is not None and edit_guard.hard_stopped:
+            result.stop_reason = "no_edits_stall"
+            result.error = f"edit_guard hard stop: {edit_guard.hard_stop_reason}"
         elif res.stop_reason not in ("end_turn", "tool_use"):
             result.error = f"stop_reason={res.stop_reason}"
         elif not isinstance(so, model_cls):

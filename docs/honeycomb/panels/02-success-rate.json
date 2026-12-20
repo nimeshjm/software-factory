@@ -1,7 +1,7 @@
 {
   "dataset": "factory",
   "name": "Success rate",
-  "description": "Shows: Share of real live runs that succeeded, per agent (AVG of run_ok over run.finished; excludes dry_run and reused_review no-ops). Red line is 80%.\nWhy it matters: Headline health number: every failed real run spends quota and time without moving work forward. Below 80% is the first thing to fix.",
+  "description": "Shows: Share of real live runs that succeeded, per agent (AVG of run_ok over run.finished; excludes dry_run, reused_review, and no_work no-ops). Red line is 80%.\nWhy it matters: Headline health number: every failed real run spends quota and time without moving work forward. Below 80% is the first thing to fix.",
   "query": {
     "calculations": [
       {
@@ -22,8 +22,11 @@
       },
       {
         "column": "stop_reason",
-        "op": "!=",
-        "value": "reused_review"
+        "op": "not-in",
+        "value": [
+          "reused_review",
+          "no_work"
+        ]
       }
     ],
     "filter_combination": "AND",

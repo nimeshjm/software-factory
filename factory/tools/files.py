@@ -12,6 +12,9 @@ from .profile import get_profile
 from .workspace import PathEscape, rel, resolve_in_workspace, workspace_root
 
 MAX_READ_CHARS = 16_000
+SEARCH_SUMMARY_THRESHOLD = 50
+SEARCH_MAX_SCAN_MATCHES = 2_000
+SEARCH_SUMMARY_MAX_FILES = 50
 SKIP_DIRS = {".git", ".venv", "node_modules", "dist", "build", "__pycache__"}
 
 
@@ -113,6 +116,9 @@ def search_files(pattern: str, path_glob: str = "**/*") -> str:
     ws = workspace_root()
     glob_rx = _glob_to_regex(path_glob)
     hits: list[str] = []
+    per_file: dict[str, int] = {}
+    total = 0
+    capped = False
     skip = _skip_dirs()
     for dirpath, dirnames, filenames in os.walk(ws):
         dirnames[:] = sorted(d for d in dirnames if d not in skip)
@@ -129,10 +135,31 @@ def search_files(pattern: str, path_glob: str = "**/*") -> str:
                 continue
             for n, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
-                    hits.append(f"{r}:{n}:{line[:200]}")
-                    if len(hits) >= 200:
-                        return "\n".join(hits) + "\n[truncated at 200 matches]"
-    return "\n".join(hits) if hits else "no matches"
+                    if len(hits) < SEARCH_SUMMARY_THRESHOLD:
+                        hits.append(f"{r}:{n}:{line[:200]}")
+                    per_file[r] = per_file.get(r, 0) + 1
+                    total += 1
+                    if total >= SEARCH_MAX_SCAN_MATCHES:
+                        capped = True
+                        break
+            if capped:
+                break
+        if capped:
+            break
+    if total == 0:
+        return "no matches"
+    if total <= SEARCH_SUMMARY_THRESHOLD:
+        return "\n".join(hits)
+    top = sorted(per_file.items(), key=lambda kv: (-kv[1], kv[0]))[:SEARCH_SUMMARY_MAX_FILES]
+    plus = "+" if capped else ""
+    shown = f" (showing top {SEARCH_SUMMARY_MAX_FILES})" if len(per_file) > SEARCH_SUMMARY_MAX_FILES else ""
+    header = (
+        f"[search_files summary: {total}{plus} matches across {len(per_file)} files{shown} "
+        f"(threshold {SEARCH_SUMMARY_THRESHOLD}); narrow pattern or path_glob for matching lines]"
+    )
+    return "\n".join(
+        [header, *(f"{path}: {count} {'match' if count == 1 else 'matches'}" for path, count in top)]
+    )
 
 
 def _glob_to_regex(glob: str) -> re.Pattern[str]:

@@ -19,10 +19,13 @@ def factory_cfg():
 @pytest.fixture(autouse=True)
 def _reset_profile():
     from factory.tools.profile import set_profile
+    from factory.tools.shell import clear_checks_cache
 
     set_profile(None)
+    clear_checks_cache()
     yield
     set_profile(None)
+    clear_checks_cache()
 
 
 @pytest.fixture

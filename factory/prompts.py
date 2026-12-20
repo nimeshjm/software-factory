@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
 from .config import ROOT
+from .policy.globs import match_glob
+from .policy.protected import protected_globs
 from .schemas.target_profile import TargetProfile
+from .tools.workspace import PathEscape, resolve_in_workspace
 
 log = logging.getLogger(__name__)
 PLACEHOLDER = "{{target_profile}}"
@@ -115,6 +119,10 @@ def _context_files(ctx: Path, order: list[str]) -> list[Path]:
 
 
 PLAN_MARKER = "<!-- factory:plan -->"
+PLAN_FILE_MAX_CHARS = 16_000
+PLAN_FILES_TOTAL_MAX_CHARS = 32_000
+PLAN_FILE_MAX_BYTES = 1_000_000
+PLAN_FILES_RE = re.compile(r"<!--\s*factory:plan-files\s+(\{.*?\})\s*-->")
 # Minimal work-list inclusion: only triage & incident-responder dedupe against open issues, and only research
 # looks for overlapping open PRs. Every other phase acts on a single issue, PR, or feed.
 INCLUDE_OPEN_ISSUES = frozenset({("triage", "triage"), ("incident-responder", "respond")})
@@ -166,8 +174,110 @@ def split_context(inputs_dir: str | Path, profile: TargetProfile | None,
     return keep, [f for f in files if f not in keep]
 
 
+def _is_bot_author(comment: dict[str, Any]) -> bool:
+    author = comment.get("author")
+    login = str((author.get("login") if isinstance(author, dict) else author) or "")
+    return login.endswith("[bot]") or login.startswith("app/")
+
+
+def _extract_planned_files(d: Path, extra_dirs: list[Path] | None, issue: dict[str, Any] | None) -> list[str]:
+    """Extract planned file paths from local plan artifacts or the latest bot plan comment."""
+    for base in [d, *(extra_dirs or [])]:
+        for cand in (base / "phases" / "plan" / "proposal.json", base / "plan_files.json"):
+            if not cand.is_file():
+                continue
+            try:
+                data = json.loads(cand.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("files"), list):
+                return list(dict.fromkeys(s for x in data["files"] if isinstance(x, str) and (s := x.strip())))
+
+    for c in reversed((issue or {}).get("comments") or []):
+        if not isinstance(c, dict) or not _is_bot_author(c):
+            continue
+        body = str(c.get("body") or "")
+        if PLAN_MARKER not in body:
+            continue
+        m = PLAN_FILES_RE.search(body)
+        if not m:
+            continue
+        try:
+            data = json.loads(m.group(1))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("files"), list):
+            return list(dict.fromkeys(s for x in data["files"] if isinstance(x, str) and (s := x.strip())))
+    return []
+
+
+def _inline_planned_files(files: list[str], workspace: Path,
+                          profile: TargetProfile | dict[str, Any] | None) -> list[str]:
+    """Pre-inline safe, existing, UTF-8 planned workspace files with 1-based line numbers."""
+    ws = workspace.resolve()
+    globs = protected_globs(profile)
+    remaining = PLAN_FILES_TOTAL_MAX_CHARS
+    seen_rel: set[str] = set()
+    blocks: list[str] = []
+
+    for raw in files:
+        if remaining <= 0:
+            break
+        try:
+            resolved = resolve_in_workspace(raw, ws)
+        except (PathEscape, OSError):
+            continue
+        if not resolved.is_file() or resolved == ws:
+            continue
+        rel = resolved.relative_to(ws).as_posix()
+        if rel in seen_rel or any(match_glob(rel, g) for g in globs):
+            continue
+        seen_rel.add(rel)
+        wrapper_len = len(untrusted(f"workspace file {rel}", ""))
+        budget = min(PLAN_FILE_MAX_CHARS, remaining - wrapper_len)
+        if budget <= 0:
+            continue
+        try:
+            if resolved.stat().st_size > PLAN_FILE_MAX_BYTES:
+                continue
+            raw_bytes = resolved.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw_bytes[:8192]:
+            continue
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+
+        lines = text.splitlines()
+        kept: list[str] = []
+        chars = 0
+        for i, line in enumerate(lines, 1):
+            entry = f"{i}\t{line}"
+            sep = 1 if kept else 0
+            more = i < len(lines)
+            reserve = len(f"\n[{len(lines)} lines total; continue with start_line={i + 1}]") if more else 0
+            if chars + sep + len(entry) + reserve <= budget:
+                kept.append(entry)
+                chars += sep + len(entry)
+            else:
+                break
+        if not kept:
+            continue
+        formatted = "\n".join(kept)
+        if len(kept) < len(lines):
+            formatted += f"\n[{len(lines)} lines total; continue with start_line={len(kept) + 1}]"
+        block = untrusted(f"workspace file {rel}", formatted)
+        blocks.append(block)
+        remaining -= len(block)
+
+    return blocks
+
+
 def build_task_message(inputs_dir: str | Path, agent: str, phase: str, extra_dirs: list[Path] | None = None,
-                       profile: TargetProfile | None = None, context_globs: list[str] | None = None) -> str:
+                       profile: TargetProfile | None = None, context_globs: list[str] | None = None,
+                       workspace: Path | None = None) -> str:
     """The task message. `context_globs`, when given, inlines only the context files named by them and lists the
     rest (name, size, first heading) for the `read_context` tool."""
     d = Path(inputs_dir)
@@ -266,6 +376,23 @@ def build_task_message(inputs_dir: str | Path, agent: str, phase: str, extra_dir
             p = base / art
             if p.is_file() and f'name="{art}"' not in "\n".join(out):
                 out.append(f'<artifact name="{art}">\n{p.read_text(encoding="utf-8")}\n</artifact>')
+
+    ws_path: Path | None = None
+    if workspace is not None:
+        ws_path = Path(workspace)
+    elif ws_env := os.environ.get("WORKSPACE"):
+        ws_path = Path(ws_env)
+    if ws_path is not None and not ws_path.is_dir():
+        ws_path = None
+
+    if agent in ("builder", "bug-fixer") and phase == "implement" and ws_path is not None:
+        planned = _extract_planned_files(d, extra_dirs, issue)
+        if planned:
+            eff_profile = profile if profile is not None else (factory if isinstance(factory, dict) else None)
+            blocks = _inline_planned_files(planned, ws_path, eff_profile)
+            if blocks:
+                out.append("## Planned files (pre-inlined from workspace; do not re-read unless edited)")
+                out.extend(blocks)
 
     out.append("Finish by emitting the structured proposal. Never ask questions.")
     return "\n\n".join(out)

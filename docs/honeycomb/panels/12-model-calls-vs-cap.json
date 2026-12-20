@@ -1,7 +1,7 @@
 {
   "dataset": "factory",
   "name": "Model calls vs cap",
-  "description": "Shows: Heatmap of model_calls per agent and daily max of calls_ratio (model_calls / reserved_calls; 1.0 = full reservation used) for live model-backed runs (excludes dry_run and reused_review). Reads run.finished.\nWhy it matters: Shows whether call budgets are sized right. Runs pinned at 1.0 are cut off early; runs far below hold quota other agents could use.",
+  "description": "Shows: Heatmap of model_calls per agent and daily max of calls_ratio (model_calls / reserved_calls; 1.0 = full reservation used) for live model-backed runs (excludes dry_run, reused_review, and no_work). Reads run.finished.\nWhy it matters: Shows whether call budgets are sized right. Runs pinned at 1.0 are cut off early; runs far below hold quota other agents could use.",
   "query": {
     "calculations": [
       {
@@ -26,8 +26,11 @@
       },
       {
         "column": "stop_reason",
-        "op": "!=",
-        "value": "reused_review"
+        "op": "not-in",
+        "value": [
+          "reused_review",
+          "no_work"
+        ]
       }
     ],
     "filter_combination": "AND",

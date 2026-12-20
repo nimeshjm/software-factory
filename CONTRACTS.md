@@ -7,28 +7,28 @@ Shared shapes across `factory/`, `.github/` + `scripts/`, `control-plane/`, and 
 - `L29` `## Principles` — Trust boundary, output invariant, policy split
 - `L34` `## Directories at run time (GitHub Actions job)` — Runner paths
 - `L40` `## Harness CLI` — `factory.run`, guards, oversize refinement
-- `L50` `## inputs/*.json` — Input JSONs, `pr.json`, prompt inlining & trims
-- `L69` `## out/result.json` — Metrics, model switches, `ToolCallLog`
-- `L75` `## out/proposal.json (per agent, Pydantic models in factory/schemas/)` — Proposal schemas
-- `L86` `## Branch and title conventions` — Branch patterns & comment markers
-- `L91` `## Labels` — State machine, `Plan hold`, `Triage size enforcement`, `Resume`, `Epics`, `Revise loop`, `GitHub writes`
-- `L101` `## Light/dark` — `classify_autonomy` (`dark` vs `lit`)
-- `L104` `## Merge policy (`factory.policy.merge_policy`)` — Merge gates, Dependabot, `Merge blocked after approval`
-- `L110` `## Control plane HTTP (bearer `FACTORY_TOKEN` unless noted)` — Worker API, `/dashboard`, `Tick candidates`, backoff, webhooks
-- `L124` `## Honeycomb events` — Datasets, OTLP/JSON events, `PromptStats`, `Board as code`
-- `L134` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
-- `L139` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard CLIs
-- `L154` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`
-- `L163` `## Model routing, fallback & paid budget` — `Model fallback`, `Model routing`, `Key tiers`, `Daily paid budget`, `Billing block`
-- `L172` `## Stop reasons in result.json` — `stop_reason` values & precedence
-- `L182` `## Post-step rules the scripts must honour` — Apply, `Review event`, `Reviewer on an unchanged head`, `Salvage`, `Plan comment`, `Amigos footer`
-- `L193` `## Three amigos` — Human/agent boundary contract links
-- `L196` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
-- `L203` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
+- `L52` `## inputs/*.json` — Input JSONs, `pr.json`, prompt inlining & trims
+- `L72` `## out/result.json` — Metrics, model switches, `ToolCallLog`
+- `L78` `## out/proposal.json (per agent, Pydantic models in factory/schemas/)` — Proposal schemas
+- `L89` `## Branch and title conventions` — Branch patterns & comment markers
+- `L94` `## Labels` — State machine, `Plan hold`, `Triage size enforcement`, `Resume`, `Epics`, `Revise loop`, `GitHub writes`
+- `L104` `## Light/dark` — `classify_autonomy` (`dark` vs `lit`)
+- `L107` `## Merge policy (`factory.policy.merge_policy`)` — Merge gates, Dependabot, `Merge blocked after approval`
+- `L113` `## Control plane HTTP (bearer `FACTORY_TOKEN` unless noted)` — Worker API, `/dashboard`, `Tick candidates`, backoff, webhooks
+- `L127` `## Honeycomb events` — Datasets, OTLP/JSON events, `PromptStats`, `Board as code`
+- `L137` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
+- `L142` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard CLIs
+- `L157` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`
+- `L166` `## Model routing, fallback & paid budget` — `Model fallback`, `Model routing`, `Key tiers`, `Daily paid budget`, `Billing block`
+- `L175` `## Stop reasons in result.json` — `stop_reason` values & precedence
+- `L186` `## Post-step rules the scripts must honour` — Apply, `Review event`, `Reviewer on an unchanged head`, `Salvage`, `Plan comment`, `Amigos footer`
+- `L197` `## Three amigos` — Human/agent boundary contract links
+- `L200` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
+- `L207` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
 
 ## Principles
 - **Agents propose, pipelines act.** Process env gets `GEMINI_API_KEY`, optional `GEMINI_FREE_API_KEY`, `HONEYCOMB_QUERY_KEY` (`incident-responder` only, read-only `<KEY_ID>:<KEY_SECRET>` → `Authorization: Bearer` to `factory.config.json#honeycomb.mcp_url`), and `TAVILY_API_KEY` (`builder`/`bug-fixer` tool-only, never exported); never GitHub/Cloudflare/smoke tokens.
-- Every run writes `out/result.json`; success = `stop_reason == "end_turn"` + schema-valid `out/proposal.json`.
+- Every run writes `out/result.json`; success = `stop_reason` in `("end_turn", "reused_review", "no_work")` + schema-valid `out/proposal.json`.
 - Deterministic policy: `factory/policy/` (Python) and `control-plane/src/preflight.ts` (TS), both pure and unit-tested.
 
 ## Directories at run time (GitHub Actions job)
@@ -42,10 +42,12 @@ Shared shapes across `factory/`, `.github/` + `scripts/`, `control-plane/`, and 
 - **Env:** `GEMINI_API_KEY`, `GEMINI_FREE_API_KEY`, `PAID_ALLOWANCE_USD` (`run-phases.sh`), `WORKSPACE`, `FACTORY_RUN_ID`, `OTEL_*`, `HONEYCOMB_QUERY_KEY` (incident in harness; pre-step for `verifier`/`incident-responder`), `TAVILY_API_KEY` (builder/bug-fixer only).
 - **Budget wrap-up (`factory/guards/budget_guard.py`, `BudgetGuard`):** triggers once at `soft_fraction` (`0.85`) of `limits.total_tokens`/`turns` or `min(floor(0.85 * max_model_calls), max_model_calls - finalize_reserve)` (`finalize_reserve=3`), emitting `budget_guard/soft_nudge` + `end_turn="[budget_guard] ..."`. On nudge or `limit_turns`/`limit_total_tokens` without proposal, `factory.run` runs 1 finalize pass (`limits={"turns": 3}`): commit + emit proposal (valid → `end_turn`, else first `stop_reason`). Prompts name `[latency_guard]` and `[budget_guard]`.
 - **Max-tokens recovery (`factory/run.py`):** on `MaxTokensReachedException` (when not `latency.hard_fired`/`quota.capped` and calls remain), emits `budget_guard/max_tokens_recover` + runs 1 bounded recovery (remaining `limits`, or `turns: 3` if nudged/low turns/cap hit); failure emits `budget_guard/max_tokens_exhausted` → `stop_reason: "max_tokens"`.
-- **Edit nudge (`factory/guards/edit_guard.py`, `EditGuard`):** builder/bug-fixer `implement`/`revise`; appends `[edit_guard] ...` ≤2× at `edit_read_limit` (`12`) / `2×` or `edit_nudge_fraction` (`0.35`) without `edit_file` (`edit_guard/nudge`).
+- **Edit nudge & hard stop (`factory/guards/edit_guard.py`, `EditGuard`):** builder/bug-fixer non-`spike` `implement`/`revise` (`is_spike=True` disables `EditGuard`); appends `[edit_guard] ...` ≤2× at `edit_read_limit` (`12`) / `2×` or `edit_nudge_fraction` (`0.35`) without a non-error `edit_file` (`edit_guard/nudge`); hard-stops on `AfterToolsEvent` at `3× edit_read_limit` (`36`) reads or `edit_hard_turn_fraction` (`0.60`) of `limits.turns` with 0 successful non-error `edit_file` calls (`edit_guard/hard_stop`, sets `event.end_turn`, skips finalize pass → `stop_reason: "no_edits_stall"`).
 - **Plan oversize refinement (`factory/run.py`):** valid `PlanArtifact` (`needs_human: false`) hitting `oversize_plan`/`invalid_split` at `split_depth < MAX_SPLIT_DEPTH` (`3`) emits `plan_gate/oversize_refine` + 1 refinement (`turns: 4`) for 2..10 `size:S` children.
 - **Triage oversize refinement (`factory/run.py`, `factory/policy/triage_gate.py`):** `find_triage_refinement_targets` flags unsplit/oversized/unsized (`invalid_split`/`oversize`/`unsized`) trusted non-`epic`/`spike`/`needs-human` issues (`depth < 3`) → `triage_gate/oversize_refine` + 1 refinement (`turns: 4`; exception → `triage_gate/oversize_refine_fallback`, keeps original).
 - **Context & shell guards (`factory/guards/`):** `tool_result_max_chars = 16000` (`[... N chars truncated by context_guard ...]`; `SELF_CLIPPING_TOOLS` holds `fetch_url` at 20k and `read_file` at 16k line-boundary clipping with `[N lines total; continue with start_line=...]`). `ToolGuard` blocks `profile.toolchain.checks[].run` in `shell_in_workspace` (`use_run_checks`) and history/branch-switching git (`git_history` in `factory/guards/tool_guard.py`). Full test output comes only from `run_checks` (1-line/check + last 60 failure lines).
+- **Anti-thrashing guards & tools:** `ReadDedupeGuard` (`factory/guards/read_dedupe.py`) tracks `(rel_path, start_line, max_lines) -> (tool_use_id, file_sha256)` and replaces unchanged re-reads whose prior `toolResult` is still untrimmed in `agent.messages` (no `TRIM_MARKER` / `[Truncated`) with a short `status: "success"` stub (`read_dedupe/duplicate_read`), invalidating on file change/edit or trim. `search_files` (`factory/tools/files.py`) returns per-file hit counts (`path: N matches`) when total matches exceed `SEARCH_SUMMARY_THRESHOLD` (`50`). `run_checks` (`factory/tools/shell.py`) auto-runs `profile.toolchain.format` before `toolchain.checks` when configured and git workspace is dirty (failing fast on formatter error, noting auto-format), and caches the last passing result per `(workspace, checks, format)` keyed by workspace git fingerprint (`HEAD`, status, staged/unstaged diffs, untracked file hashes), invalidating on any edit.
+- **Zero-work short-circuits (`factory/policy/short_circuit.py`, `factory/run.py`):** pre-model deterministic short-circuits for `security-triage` (≥1 feed available, 0 untracked open alerts excluding Dependabot groups with `open_pr`, 0 resolved `tracked_issues` with `signature: null`), `incident-responder` (`honeycomb.enabled == false` or `enabled == true` with `errors == []` and no `error`), and `verifier` (`deploy` matched or skipped, `smoke.passed == true` with no failed test, `honeycomb` no `error` and either disabled or `liveness.passed == true` with `errors == []`). Writes `scan_obj`-cleaned schema-valid `out/proposal.json` + `out/result.json` (`success: true`, `stop_reason: "no_work"`, `model_calls: 0`, `short_circuit` guard event), exit `0`.
 
 ## inputs/*.json
 - `run.json`: `{run_id, agent, phase, dry_run, trigger, target_repo, issue_number|null, pr_number|null, commit_sha}`
@@ -65,6 +67,7 @@ Shared shapes across `factory/`, `.github/` + `scripts/`, `control-plane/`, and 
   3. `context.phase_context_files` (`revise`: `["conventions.md", "architecture.md"]`) else `inline_context_files` (`["conventions.md"]`); remaining files listed for `read_context` (`inputs/context/` basenames, ≤20k chars).
   4. *Minimal work lists & compact profile:* `open issues` only for `INCLUDE_OPEN_ISSUES` (`triage/triage`, `incident-responder/respond`); `open pull requests` only for `INCLUDE_OPEN_PRS` (`builder/research`, `bug-fixer/research`); `PROFILE_KEYS` (`protected`, `secrets`, `risk`, `context_files`, `web`, `honeycomb`, `smoke`, `deploy`, `amigos`) stripped from compact `factory.json` for every agent and phase.
   5. *Old tool results (`context.trim_old_results`):* batch hysteresis compaction (`BatchTrimStrategy` `ContextStrategy`): `preserve_recent: 12`, `batch_size: 8`, `threshold_tokens: 400`, `preview_tokens: 150`, `exempt_tools: ["fetch_url", "web_search"]` — only mutates older over-threshold non-error tool results once `>= batch_size` eligible results age past `preserve_recent`, preserving Gemini's implicit prefix cache between compaction waves; `offload_threshold_tokens: 6000` applies with `exempt_tools` as a safety net.
+  6. *Pre-inlined planned files (`implement`):* for `builder`/`bug-fixer` `implement`, `build_task_message` resolves `plan.files` from `phases/plan/proposal.json`, `plan_files.json`, or the latest bot (`[bot]`/`app/`) `<!-- factory:plan -->` comment's `<!-- factory:plan-files {...} -->` payload in `inputs/issue.json`, and pre-inlines existing non-protected UTF-8 workspace files (line-numbered like `read_file`, wrapped in `untrusted(...)`, capped at `16,000` chars/file and `32,000` chars total; skips protected, missing, binary, `>1 MB`, or escaping paths).
 
 ## out/result.json
 `{run_id, agent, phase, success, stop_reason, model_calls, usage{input_tokens, output_tokens, total_tokens}, cycles, duration_s, guard_events[{guard, rule, detail, ts}], tool_calls[{name, target, status, http_status|null, result_chars, ts}], throttles, model_ids_used[], model_switches[{from, to, reason}], key_tiers_used[], free_key, paid_cost_usd, paid_allowance_usd, error|null}`
@@ -152,7 +155,7 @@ Run via `uv run python -m ...`:
 - `factory.tools.honeycomb --profile inputs/factory.json --agent <agent> --out inputs/honeycomb.json [--deploy inputs/deploy.json]` → Honeycomb MCP `run_query` (`$HONEYCOMB_QUERY_KEY`), exit `0`/`1`
 
 ## Web research (`web_search`, `fetch_url`) and spikes
-Available in builder/bug-fixer `research`/`implement` only (never `plan`) when `profile.web.allowed_hosts` non-empty; output is untrusted literal data.
+Available in `builder`/`bug-fixer` `research` and `builder` `spike`-labelled `implement` only (never `plan`, `revise`, `bug-fixer` `implement`, or non-`spike` `builder` `implement`) when `profile.web.allowed_hosts` non-empty; output is untrusted literal data.
 - `web_search(query, max_results=5)` (`factory/tools/web_search.py`): Tavily POST (`TAVILY_API_KEY` tool-only, `1..400` chars, `1..8` results, `trust_env=False`, 10s), `<untrusted source="web_search">` ≤8k chars, cap `10`/phase (`search_cap`, `search_query`).
 - `fetch_url(url)` (`factory/tools/fetch.py`): GET, `trust_env=False`, manual redirects re-checked, 10s, 200 KB (2 MB JSON + key tree), `<untrusted source="<url>">` ≤20k chars, cap `20`/phase (`fetch_cap`).
 - `url_allowed` (`factory/guards/tool_guard.py`): `https` only (`fetch_scheme`), no userinfo/non-443 (`fetch_url_shape`), host in `allowed_hosts` (`fetch_host`, `fetch_disabled`), no private/loopback DNS/IP (`fetch_private_address`).
@@ -170,13 +173,14 @@ Available in builder/bug-fixer `research`/`implement` only (never `plan`) when `
 - **Billing block:** `is_billing_error` (402 or prepayment/spend-cap messages, even post-stream) raises `ModelBillingError` → `stop_reason: "billing_blocked"`. Control plane pauses factory or blocks paid key for UTC month; salvage preserves revise labels.
 
 ## Stop reasons in result.json
-`end_turn` (`success: true` if proposal valid; `reused_review` written by `run-phases.sh`). Failure reasons:
+`end_turn` (`success: true` if proposal valid), `reused_review` (written by `run-phases.sh`), and `no_work` (pre-model deterministic zero-work short-circuit in `factory/run.py`). Failure reasons:
 - `limit_turns`, `limit_total_tokens`, `limit_output_tokens` (one finalize pass attempted)
 - `max_tokens` (single response `max_output_tokens` + failed/skipped recovery)
 - `quota_cap`, `timeout`, `cancelled`, `exception`, `model_overloaded`, `paid_budget`, `billing_blocked`
   - Precedence: `billing_blocked` > `paid_budget` > `model_overloaded` > `timeout` (`latency.hard_fired`) > `quota_cap` (`quota.capped`) > `max_tokens` > `exception`.
 - `no_inputs` (`security-triage` missing/all-false `security.json`, pre-model)
 - `no_changes` (`implement`/`revise` emitted `files == []` & no `findings_md`; `success: false`, `error` includes ≤2 `; blocked:`)
+- `no_edits_stall` (`EditGuard` hard stop on non-`spike` `implement`/`revise` with 0 edits; skips finalize; precedence after `timeout` and before generic non-`end_turn` stop reasons)
 - `context_oversize` (`inputs/context/` > `profile.limits.max_context_chars`, pre-model)
 
 ## Post-step rules the scripts must honour

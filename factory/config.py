@@ -106,22 +106,29 @@ def resolve_run_spec(cfg: dict[str, Any], agent: str, phase: str) -> RunSpec:
     )
 
 
+WEB_TOOLS = ("fetch_url", "web_search")
 SPIKE_MODEL_KEYS = {"research": "spike_research", "implement": "spike"}
 
 
 def apply_spike_model(cfg: dict[str, Any], spec: RunSpec, labels: list[str]) -> RunSpec:
-    """Builder research/implement on a `spike` issue use models.spike_research / models.spike instead of the phase's model (caps = min of the phase's and the model's max_model_calls and total_tokens, each when both exist)."""
+    """Builder research/implement on a `spike` issue use models.spike_research / models.spike instead of the phase's model (caps = min of the phase's and the model's max_model_calls and total_tokens, each when both exist). Builder spike `implement` also restores WEB_TOOLS."""
     if spec.agent != "builder" or spec.phase not in SPIKE_MODEL_KEYS or "spike" not in labels:
         return spec
     key = SPIKE_MODEL_KEYS[spec.phase]
     m = cfg.get("models", {}).get(key)
     if not m:
         raise ConfigError(f"unknown model '{key}'")
+    tools = list(spec.tools)
+    if spec.phase == "implement":
+        for t in WEB_TOOLS:
+            if t not in tools:
+                tools.append(t)
     cap = min(spec.max_model_calls, int(m["max_model_calls"])) if "max_model_calls" in m else spec.max_model_calls
     limits = dict(spec.limits)
     if "total_tokens" in m and "total_tokens" in limits:
         limits["total_tokens"] = min(limits["total_tokens"], int(m["total_tokens"]))
     return replace(spec, model_key=key, model_id=m["model_id"], params=json.loads(json.dumps(m.get("params", {}))),
+                   tools=tools,
                    fallback_model_ids=tuple(m.get("fallback_model_ids", [])),
                    first_event_timeout_s=float(m.get("first_event_timeout_s", 150.0)),
                    unresponsive_switch_after=int(m.get("unresponsive_switch_after", 2)),

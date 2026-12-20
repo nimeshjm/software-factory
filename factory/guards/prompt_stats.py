@@ -25,11 +25,33 @@ def _tok(chars: int) -> int:
     return (chars + 3) // 4
 
 
+def estimate_tokens(chars: int) -> int:
+    """Estimate token count from character length (chars / 4 rounded up)."""
+    return _tok(chars)
+
+
 def _json_len(obj: Any) -> int:
     try:
         return len(json.dumps(obj, ensure_ascii=False, default=str))
     except Exception:  # noqa: BLE001
         return len(str(obj))
+
+
+def measure_fixed_prompt(
+    system_prompt: str,
+    tool_specs: list[dict[str, Any]],
+    task_message: str,
+) -> dict[str, int]:
+    """Return estimated token counts for the fixed prompt parts (system, tools, task, and total)."""
+    sys_t = _tok(len(system_prompt))
+    tools_t = _tok(_json_len(tool_specs))
+    task_t = _tok(len(task_message))
+    return {
+        "system_tokens": sys_t,
+        "tools_tokens": tools_t,
+        "task_tokens": task_t,
+        "total_tokens": sys_t + tools_t + task_t,
+    }
 
 
 def _block_text_len(block: dict[str, Any]) -> int:

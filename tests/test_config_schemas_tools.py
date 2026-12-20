@@ -734,16 +734,41 @@ def test_skip_dirs_extended_by_profile(ws, set_prof):
 def test_web_tools_registered_for_builder_and_bug_fixer():
     from factory.schemas.models import BuildProposal
 
-    cfg = C.load_config()["agents"]
+    raw_cfg = C.load_config()
+    cfg = raw_cfg["agents"]
     assert "fetch_url" in TOOL_REGISTRY
     assert "web_search" in TOOL_REGISTRY
     for name in ("builder", "bug-fixer"):
         for t in ("fetch_url", "web_search"):
-            assert t in cfg[name]["tools"] and t in cfg[name]["phase_overrides"]["research"]["tools"]
+            assert t not in cfg[name]["tools"]
+            assert t in cfg[name]["phase_overrides"]["research"]["tools"]
             assert t not in cfg[name]["phase_overrides"]["plan"]["tools"]
-            assert t in C.resolve_run_spec(C.load_config(), name, "implement").tools
+            assert t in C.resolve_run_spec(raw_cfg, name, "research").tools
+            assert t not in C.resolve_run_spec(raw_cfg, name, "plan").tools
+            assert t not in C.resolve_run_spec(raw_cfg, name, "implement").tools
+            assert t not in C.resolve_run_spec(raw_cfg, name, "revise").tools
+            spike_impl = C.apply_spike_model(raw_cfg, C.resolve_run_spec(raw_cfg, name, "implement"), ["spike"])
+            if name == "builder":
+                assert t in spike_impl.tools
+            else:
+                assert t not in spike_impl.tools
+            assert t not in C.apply_spike_model(raw_cfg, C.resolve_run_spec(raw_cfg, name, "plan"), ["spike"]).tools
+            assert t not in C.apply_spike_model(raw_cfg, C.resolve_run_spec(raw_cfg, name, "revise"), ["spike"]).tools
     assert not any(t in (a.get("tools", []) + [x for o in a.get("phase_overrides", {}).values()
                                                 for x in o.get("tools", [])])
                    for t in ("fetch_url", "web_search") for n, a in cfg.items() if n not in ("builder", "bug-fixer"))
-    assert "spike" in C.load_config()["labels"]["other"]
+    assert "spike" in raw_cfg["labels"]["other"]
     assert BuildProposal(branch="b", title="t", body="b", checks_passed=True).findings_md is None
+
+
+def test_prompt_stats_public_sizing_helpers():
+    from factory.guards.prompt_stats import estimate_tokens, measure_fixed_prompt
+
+    assert estimate_tokens(0) == 0
+    assert estimate_tokens(1) == 1
+    assert estimate_tokens(8) == 2
+    sizes = measure_fixed_prompt("sys" * 4, [{"name": "read_file"}], "task" * 3)
+    assert sizes["system_tokens"] == 3
+    assert sizes["task_tokens"] == 3
+    assert sizes["tools_tokens"] > 0
+    assert sizes["total_tokens"] == sizes["system_tokens"] + sizes["tools_tokens"] + sizes["task_tokens"]

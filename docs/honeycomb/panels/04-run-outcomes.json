@@ -1,7 +1,7 @@
 {
   "dataset": "factory",
   "name": "Run outcomes per day",
-  "description": "Shows: Live model-backed runs finished per UTC day by agent and status (excludes dry_run and reused_review no-ops). Reads run.finished.\nWhy it matters: Shows real work throughput and its trend without unchanged-head review cache hits drowning out builder and bug-fixer runs.",
+  "description": "Shows: Live model-backed runs finished per UTC day by agent and status (excludes dry_run, reused_review, and no_work no-ops). Reads run.finished.\nWhy it matters: Shows real work throughput and its trend without unchanged-head review cache hits or zero-work short-circuits drowning out builder and bug-fixer runs.",
   "query": {
     "calculations": [
       {
@@ -21,8 +21,11 @@
       },
       {
         "column": "stop_reason",
-        "op": "!=",
-        "value": "reused_review"
+        "op": "not-in",
+        "value": [
+          "reused_review",
+          "no_work"
+        ]
       }
     ],
     "filter_combination": "AND",

@@ -153,6 +153,7 @@
     "preserve_recent": 4,
     "edit_nudge_fraction": 0.35,
     "edit_read_limit": 12,
+    "edit_hard_turn_fraction": 0.6,
     "inline_context_files": ["conventions.md"],
     "trim_old_results": {
       "preserve_recent": 12,
@@ -198,9 +199,7 @@
         "edit_file",
         "shell_in_workspace",
         "run_checks",
-        "git_commit",
-        "fetch_url",
-        "web_search"
+        "git_commit"
       ],
       "phase_overrides": {
         "research": {
@@ -272,9 +271,7 @@
         "edit_file",
         "shell_in_workspace",
         "run_checks",
-        "git_commit",
-        "fetch_url",
-        "web_search"
+        "git_commit"
       ],
       "phase_overrides": {
         "research": {
