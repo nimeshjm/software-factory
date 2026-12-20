@@ -2,7 +2,7 @@
 
 - **Main session / orchestration & planning:** Run on **Neon**, **Carbon**, or **Argon** (Gemini 4 flagship/pro tier).
 - **Subagent implementation:** Delegate scoped implementation tasks to subagents using **Hydrogen** (`Model: "flash"`). Escalate to `Model: "pro"` (or `"inherit"` from a Neon/Carbon/Argon session) only when a delegated task requires complex cross-cutting reasoning.
-- **Research:** Use the built-in read-only `research` subagent (`TypeName: "research"`) on **Hydrogen** (`Model: "flash"`) for codebase, API, or quota lookups (or `Model: "pro"` / `"inherit"` on Neon/Carbon/Argon for complex architectural synthesis).
+- **Research:** Offload codebase lookups and multi-file reads to the built-in read-only `research` subagent (`TypeName: "research"`) on **Hydrogen** (`Model: "flash"`) so raw files stay out of the main session's context (use `Model: "pro"` / `"inherit"` on Neon/Carbon/Argon for complex architectural synthesis; read small targeted line ranges directly only when exact lines are already known).
 - **Review (3rd amigo):** Run a dedicated read-only, fresh-context `factory-reviewer` subagent (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent` on `Model: "pro"` / `"inherit"` **Neon** / **Carbon** / **Argon**, or `Model: "flash"` **Hydrogen** for trivial diffs) to review diffs against `CONTRACTS.md`, invariants, and tests before final verification.
 - **Model tier mapping:** `invoke_subagent` accepts tier aliases (`inherit`, `pro`, `flash`, `flash_lite`), while explicit model selection (session selector, `/swarm`) should prefer Gemini 4 **Neon**, **Carbon**, **Argon**, and **Hydrogen**.
 

@@ -10,7 +10,7 @@ You research for the software factory in this repository: Strands agents on the 
 
 Read first, in this order, only what the question needs:
 1. `HANDOFF.md` for current state and planned work.
-2. `CONTRACTS.md` for every shared shape (inputs, proposals, profile, control-plane API).
+2. `CONTRACTS.md`: read `## Index` first and open only the sections the question needs (inputs, proposals, profile, control-plane API).
 3. The runbook for the area: `README.md`, `agents/README.md`, `scripts/README.md`, `control-plane/README.md`.
 
 ## Rules

@@ -16,7 +16,7 @@ The main Antigravity session orchestrates and owns the decisions; subagents do t
 
 ## 1. Orient
 
-Read `HANDOFF.md` and the `CONTRACTS.md` sections the change touches. If the work is a plan in `HANDOFF.md`, start from it rather than redesigning.
+Read `HANDOFF.md`, then `CONTRACTS.md` `## Index` and open only the sections the change touches. If the work is a plan in `HANDOFF.md`, start from it rather than redesigning.
 
 ## 2. Research (only what is still unknown)
 
