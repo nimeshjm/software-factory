@@ -10,6 +10,7 @@ import {
   reviseCandidates,
   countFactoryPRs,
   failureBackoff,
+  HARD_FAILURE_WINDOW_MS,
   isDependabot,
   priorityOf,
   prReferences,
@@ -512,7 +513,7 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
       const cmd = isPrRun && !isReviseRun && !guardBlocked && prNum !== null ? `gh workflow run reviewer.yml -f pr=${prNum}` : undefined;
       add({
         kind: "failed-run", subject: `run:${r.id}`, title,
-        reason: failedRunReason(r, input.now, input.runs.map((x) => ({ agent: x.agent, subject: x.subject, dispatchedAt: x.dispatched_at, status: x.status })), openPrByNum),
+        reason: failedRunReason(r, input.now, input.runs.map((x) => ({ agent: x.agent, subject: x.subject, dispatchedAt: x.dispatched_at, status: x.status, stopReason: x.stop_reason ?? null })), openPrByNum),
         todo,
         action,
         ...(cmd ? { cmd } : {}),
@@ -623,14 +624,14 @@ export function buildDashboard(input: DashboardInput): DashboardDoc {
         const cmdStr = `gh workflow run ${agent}.yml -f issue=${n}`;
         add({
           kind: "backoff", subject: `issue:${n}`, title,
-          reason: `Its last run failed; the tick retries at ${c.reason.slice("retry-after:".length)} (1 failure: 60 min, 2: 180 min, 3 in 24 h: stop).`,
+          reason: `Its last run failed; the tick retries at ${c.reason.slice("retry-after:".length)} (1 failure: 60 min, 2: 180 min, 3 in 24 h or 5 non-transient in 7 d: stop).`,
           action: `Nothing to do unless you want it now: ${cmdStr}`, cmd: cmdStr, url, ...priField,
         });
       } else if (c.reason?.startsWith("failure-cap:")) {
         const cmdStr = `gh workflow run ${agent}.yml -f issue=${n}`;
         add({
           kind: "failure-cap", subject: `issue:${n}`, title,
-          reason: `3 or more failed runs in 24 h; the tick stops retrying until ${c.reason.slice("failure-cap:".length)}. Read the failed runs' stop_reason first.`,
+          reason: `3+ failed runs in 24 h or 5+ non-transient failures in 7 d; the tick stops retrying until ${c.reason.slice("failure-cap:".length)}. Read the failed runs' stop_reason first.`,
           action: cmdStr, cmd: cmdStr, url, ...priField,
         });
       }
@@ -916,7 +917,8 @@ export async function handleDashboard(req: Request, env: Env): Promise<Response>
   const now = new Date();
   const windowHours = clampWindow(url.searchParams.get("hours"));
   const since = new Date(now.getTime() - windowHours * 3600_000).toISOString();
-  const floor = since < startOfUtcDay(now) ? since : startOfUtcDay(now);
+  const hardFloor = new Date(now.getTime() - HARD_FAILURE_WINDOW_MS).toISOString();
+  const floor = [since, startOfUtcDay(now), hardFloor].sort()[0];
   const [runs, lt, paused, paidBlocked] = await Promise.all([
     env.DB.prepare("SELECT * FROM runs WHERE status IN ('dispatched','started') OR dispatched_at >= ? OR finished_at >= ? ORDER BY dispatched_at DESC LIMIT 500")
       .bind(floor, floor)

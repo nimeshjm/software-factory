@@ -5,7 +5,13 @@ from strands.types.exceptions import ModelThrottledException
 
 from factory.guards.budget_guard import BudgetGuard
 from factory.guards import ContextGuard, GuardLog, LatencyGuard, QuotaGuard
-from factory.guards.context_guard import build_context_kwargs, truncate_text, truncate_tool_result
+from factory.guards.context_guard import (
+    SELF_CLIPPING_TOOLS,
+    BatchTrimStrategy,
+    build_context_kwargs,
+    truncate_text,
+    truncate_tool_result,
+)
 from factory.guards.output_guard import ZWSP, redact, scan_obj, scan_text
 
 
@@ -77,17 +83,39 @@ def test_truncate_text_head_tail():
 def test_context_guard_hook():
     log = GuardLog()
     big = {"toolUseId": "1", "status": "success", "content": [{"text": "x" * 500}, {"json": {"a": 1}}]}
-    ev = SimpleNamespace(result=big, tool_use={"name": "read_file"})
+    ev = SimpleNamespace(result=big, tool_use={"name": "shell_in_workspace"})
     ContextGuard(100, log).after_tool(ev)
     assert len(ev.result["content"][0]["text"]) < 300 and ev.result["content"][1] == {"json": {"a": 1}}
     assert log.events[0]["rule"] == "tool_result_truncated"
     same, changed = truncate_tool_result({"content": [{"text": "ok"}]}, 100)
     assert not changed
+    assert "read_file" in SELF_CLIPPING_TOOLS and "fetch_url" in SELF_CLIPPING_TOOLS
 
 
 def test_context_kwargs_uses_offload():
-    kw = build_context_kwargs({"offload_threshold_tokens": 2000, "summarize_utilization": 0.8, "preserve_recent": 4})
+    kw = build_context_kwargs({"offload_threshold_tokens": 6000, "summarize_utilization": 0.8, "preserve_recent": 4})
     assert "context_manager" in kw
+    kw_trim = build_context_kwargs({
+        "offload_threshold_tokens": 6000,
+        "summarize_utilization": 0.8,
+        "preserve_recent": 4,
+        "trim_old_results": {
+            "preserve_recent": 12,
+            "batch_size": 8,
+            "threshold_tokens": 400,
+            "preview_tokens": 150,
+            "exempt_tools": ["fetch_url", "web_search"],
+        },
+    })
+    strats = kw_trim["context_manager"]._strategies
+    assert isinstance(strats[0], BatchTrimStrategy)
+    assert (strats[0].preserve_recent, strats[0].batch_size, strats[0].threshold_tokens, strats[0].preview_tokens) == (
+        12,
+        8,
+        400,
+        150,
+    )
+    assert strats[0].exempt_tools == frozenset({"fetch_url", "web_search"})
 
 
 def test_output_guard_secrets_and_mentions():

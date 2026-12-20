@@ -100,6 +100,31 @@ def test_create_pr_non_transient_fails_at_once(tmp_path):
     assert calls.count("pr create --title t") == 1
 
 
+def test_create_pr_retries_graphql_server_error(tmp_path):
+    p, calls = _run(tmp_path, 'create_pr fix/1-x --title t',
+                    STUB_WATCH="pr create", STUB_FAILS="1",
+                    STUB_ERR="GraphQL: Something went wrong while executing your query on 2026-12-17T16:04:43Z")
+    assert p.returncode == 0, p.stderr
+    assert p.stdout == "42"
+    assert [c.split()[1] for c in calls] == ["create", "list", "create"]
+
+
+def test_gh_retry_retries_graphql_and_gateway_errors(tmp_path):
+    for err in (
+        "GraphQL: Something went wrong while executing your query on 2026-12-17T16:04:43Z",
+        "Internal Server Error",
+        "Service Unavailable",
+        "Bad Gateway",
+        "Gateway Timeout",
+    ):
+        sub = tmp_path / err.replace(" ", "_").replace(":", "")
+        sub.mkdir()
+        p, calls = _run(sub, 'gh_retry gh issue edit 7 --add-label x',
+                        STUB_WATCH="issue edit", STUB_FAILS="1", STUB_ERR=err)
+        assert p.returncode == 0, f"{err}: {p.stderr}"
+        assert len(calls) == 2
+
+
 def test_filter_labels_blocks_human_and_pipeline_only_labels(tmp_path):
     payload = (
         '["bug","status:backlog","risk:low","unknown-label",'

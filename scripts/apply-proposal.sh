@@ -323,7 +323,7 @@ apply_implement() {
     log "spike findings posted on #$ISSUE; issue closed (no PR)"
     return 0
   fi
-  local branch title ok prefix cur ahead existing pr_num res chk chk_reason claimed_ok
+  local branch title ok prefix cur ahead existing remote_out remote_oid pr_num res chk chk_reason claimed_ok
   branch="$(jq -r '.branch' "$f")"
   if ! [[ "$branch" =~ ^(feat|fix)/[0-9]+-[a-z0-9-]+$ ]]; then die "branch '$branch' does not match feat|fix/<N>-<slug>"; fi
   prefix="${branch%%/*}"
@@ -352,7 +352,16 @@ apply_implement() {
     printf '%s' "$existing" >"$OUT_DIR/created-pr.txt"
     return 0
   fi
-  gh_retry git_auth -C "$WORK_DIR" push -u origin "$branch"
+  remote_out="$(gh_retry git_auth -C "$WORK_DIR" ls-remote --heads origin "refs/heads/$branch")" \
+    || die "git ls-remote failed for $branch"
+  remote_oid="$(awk 'NR==1 {print $1}' <<<"$remote_out")"
+  if [ -n "$remote_oid" ] && [[ "$branch" =~ ^(feat|fix)/${ISSUE}- ]]; then
+    warn "overwriting orphaned remote branch '$branch' (${remote_oid:0:12}) with no open PR"
+    gh_retry git_auth -C "$WORK_DIR" push --force-with-lease="refs/heads/$branch:$remote_oid" -u origin "$branch" \
+      || die "git push failed for $branch"
+  else
+    gh_retry git_auth -C "$WORK_DIR" push -u origin "$branch" || die "git push failed for $branch"
+  fi
 
   title="$(jq -r '.title' "$f")"
   res="$(result_path implement)"
@@ -364,7 +373,7 @@ apply_implement() {
     warn "proposal claimed checks_passed=true but checks not verified ($chk_reason); opening as draft"
   fi
   { jq -r '.body' "$f"
-    if ! jq -r '.body' "$f" | grep -qiE "closes #$ISSUE([^0-9]|$)"; then printf '\n\nCloses #%s\n' "$ISSUE"; fi
+    if ! grep -qiE "closes #$ISSUE([^0-9]|$)" < <(jq -r '.body' "$f"); then printf '\n\nCloses #%s\n' "$ISSUE"; fi
     if [ "$claimed_ok" = "true" ] && [ "$ok" != "true" ]; then
       printf '\n> Note: opened as draft because checks were not verified (%s).\n' "$chk_reason"
     fi

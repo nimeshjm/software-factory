@@ -183,6 +183,43 @@ describe("buildDashboard", () => {
     expect(three.next.queue.find((q) => q.agent === "builder")!.items[0].reason).toBe("failure-cap:2026-11-13T11:00Z");
   });
 
+  it("5 failures spread across 4 days surface a failure-cap card on a 48h window while keeping happened.runs within 48h", () => {
+    const openIssues = [issue(107, ["feature", "status:backlog", "risk:low", "size:S"])];
+    const fail = (id: string, at: string) =>
+      run({ id, subject: "issue:107", issue_number: 107, status: "failed", stop_reason: "exception", dispatched_at: at, finished_at: at });
+    const runs = [
+      fail("d1", "2026-11-08T14:00:00Z"),
+      fail("d2", "2026-11-09T14:00:00Z"),
+      fail("d3", "2026-11-10T10:00:00Z"),
+      fail("d4", "2026-11-11T10:00:00Z"),
+      fail("d5", "2026-11-12T10:00:00Z"),
+    ];
+    const d = buildDashboard(input({ windowHours: 48, openIssues, runs }));
+    const cap = d.blocked.find((x) => x.kind === "failure-cap")!;
+    expect(cap.needs_human).toBe(true);
+    expect(cap.reason).toContain("3+ failed runs in 24 h or 5+ non-transient failures in 7 d");
+    expect(cap.reason).not.toContain("3 or more failed runs in 24 h");
+    expect(cap.reason).toContain("2026-11-15T14:00Z");
+    expect(d.next.queue.find((q) => q.agent === "builder")!.items[0].reason).toBe("failure-cap:2026-11-15T14:00Z");
+    expect(d.happened.runs.map((r) => r.run_id)).toEqual(["d5", "d4"]);
+  });
+
+  it("5 transient failures across >24h do not trigger Failure cap on the failed-run card", () => {
+    const tFail = (id: string, at: string, stop_reason: string) =>
+      run({ id, subject: "issue:107", issue_number: 107, status: "failed", stop_reason, dispatched_at: at, finished_at: at });
+    const runs = [
+      tFail("t1", "2026-11-08T14:00:00Z", "model_overloaded"),
+      tFail("t2", "2026-11-09T14:00:00Z", "paid_budget"),
+      tFail("t3", "2026-11-10T10:00:00Z", "billing_blocked"),
+      tFail("t4", "2026-11-11T10:00:00Z", "model_overloaded"),
+      tFail("t5", "2026-11-12T10:00:00Z", "paid_budget"),
+    ];
+    const d = buildDashboard(input({ windowHours: 48, runs }));
+    const card = d.blocked.find((x) => x.kind === "failed-run")!;
+    expect(card.reason).not.toContain("Failure cap:");
+    expect(card.reason).toContain("The backoff is over, so the next tick retries it.");
+  });
+
   describe("failed-run card", () => {
     const failed = (o: Partial<RunRow> = {}) =>
       run({ id: "f1", agent: "bug-fixer", subject: "issue:121", issue_number: 121, status: "failed", stop_reason: "end_turn",

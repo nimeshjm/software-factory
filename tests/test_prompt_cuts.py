@@ -1,9 +1,26 @@
 import json
 
-from factory.prompts import PLAN_MARKER, build_task_message, untrusted
+import pytest
 
-FACTORY = {"dark_paths": ["docs/**"], "limits": {"max_diff_lines": 300}, "protected": {"paths": ["migrations/**"]},
-           "risk": {"high_paths": ["x"]}, "secrets": {"names": ["S"]}, "honeycomb": {"enabled": True}}
+from factory.prompts import PLAN_MARKER, PROFILE_KEYS, build_task_message, untrusted
+
+FACTORY = {
+    "toolchain": {"checks": [{"name": "pytest", "run": "pytest -q"}]},
+    "limits": {"max_diff_lines": 300},
+    "dark_paths": ["docs/**"],
+    "lit_dependencies": ["requests"],
+    "dark_dependency_bumps": {"allow": True},
+    "plan_review": {"hold_on": ["risk:high"]},
+    "protected": {"paths": ["migrations/**"]},
+    "secrets": {"names": ["S"]},
+    "risk": {"high_paths": ["x"]},
+    "context_files": ["conventions.md"],
+    "web": {"allowed_hosts": ["example.com"]},
+    "honeycomb": {"enabled": True},
+    "smoke": {"enabled": True},
+    "deploy": {"url": "https://example.com"},
+    "amigos": {"product": ["alice"]},
+}
 
 
 def _inputs(tmp_path):
@@ -19,20 +36,62 @@ def _inputs(tmp_path):
     return d
 
 
-def test_implement_drops_work_lists_and_profile_keys(tmp_path):
-    d = _inputs(tmp_path)
-    msg = build_task_message(d, "builder", "implement")
-    assert "OTHER-ISSUE" not in msg and "OTHER-PR" not in msg and "## open issues" not in msg
-    assert '"dark_paths":["docs/**"]' in msg and '"max_diff_lines":300' in msg
-    assert "migrations/**" not in msg and "high_paths" not in msg and '"honeycomb"' not in msg
+def _assert_compact_factory(msg: str) -> None:
+    assert '"dark_paths":["docs/**"]' in msg
+    assert '"max_diff_lines":300' in msg
+    assert '"toolchain":' in msg and '"lit_dependencies":["requests"]' in msg
+    assert '"dark_dependency_bumps":' in msg and '"plan_review":' in msg
+    for key in PROFILE_KEYS:
+        assert f'"{key}":' not in msg
+    assert "migrations/**" not in msg and "high_paths" not in msg and "alice" not in msg
 
 
-def test_research_and_triage_keep_the_lists_and_full_factory_json(tmp_path):
+@pytest.mark.parametrize("agent,phase", [("triage", "triage"), ("incident-responder", "respond")])
+def test_issues_only_phases(tmp_path, agent, phase):
+    msg = build_task_message(_inputs(tmp_path), agent, phase)
+    assert "## open issues" in msg and "OTHER-ISSUE" in msg
+    assert "## open pull requests" not in msg and "OTHER-PR" not in msg
+    _assert_compact_factory(msg)
+
+
+@pytest.mark.parametrize("agent,phase", [("builder", "research"), ("bug-fixer", "research")])
+def test_prs_only_phases(tmp_path, agent, phase):
+    msg = build_task_message(_inputs(tmp_path), agent, phase)
+    assert "## open issues" not in msg and "OTHER-ISSUE" not in msg
+    assert "## open pull requests" in msg and "OTHER-PR" in msg
+    _assert_compact_factory(msg)
+
+
+@pytest.mark.parametrize(
+    "agent,phase",
+    [
+        ("verifier", "verify"),
+        ("security-triage", "triage"),
+        ("builder", "plan"),
+        ("builder", "implement"),
+        ("builder", "revise"),
+        ("bug-fixer", "plan"),
+        ("bug-fixer", "implement"),
+        ("bug-fixer", "revise"),
+        ("reviewer", "review"),
+    ],
+)
+def test_no_work_list_phases(tmp_path, agent, phase):
+    msg = build_task_message(_inputs(tmp_path), agent, phase)
+    assert "## open issues" not in msg and "OTHER-ISSUE" not in msg
+    assert "## open pull requests" not in msg and "OTHER-PR" not in msg
+    _assert_compact_factory(msg)
+
+
+def test_empty_stripped_factory_json_section_omitted(tmp_path):
     d = _inputs(tmp_path)
-    for agent, phase in (("builder", "research"), ("triage", "triage"), ("incident-responder", "respond")):
-        msg = build_task_message(d, agent, phase)
-        assert "OTHER-ISSUE" in msg and "OTHER-PR" in msg
-        assert "migrations/**" in msg and '"honeycomb"' in msg
+    (d / "factory.json").write_text(json.dumps({
+        "protected": {"paths": ["migrations/**"]},
+        "amigos": {"product": ["alice"]},
+        "honeycomb": {"enabled": True},
+    }))
+    msg = build_task_message(d, "triage", "triage")
+    assert "## factory.json" not in msg
 
 
 def test_plan_comment_skipped_when_plan_md_is_attached(tmp_path):

@@ -14,7 +14,7 @@ If a file is missing, say so in your notes and continue; never invent its conten
 are read-only.
 Inputs: `inputs/honeycomb.json` (`enabled`, `errors[{signature, count, first_seen, last_seen, sample}]` from
 the configured query, grouped by signature), `inputs/issues.json` (open issues with labels and
-`body_excerpt`, for dedupe), `inputs/prs.json`, `inputs/factory.json`.
+`body_excerpt`, for dedupe), `inputs/factory.json`.
 If `honeycomb.enabled` is false, emit an empty `incidents` list and a summary saying detection is disabled;
 do not call `honeycomb_query`.
 If `honeycomb.enabled` is true and `errors` is empty, emit an empty `incidents` list and a summary saying

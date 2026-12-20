@@ -11,7 +11,7 @@ from strands import tool
 from .profile import get_profile
 from .workspace import PathEscape, rel, resolve_in_workspace, workspace_root
 
-MAX_READ_CHARS = 60_000
+MAX_READ_CHARS = 16_000
 SKIP_DIRS = {".git", ".venv", "node_modules", "dist", "build", "__pycache__"}
 
 
@@ -44,14 +44,29 @@ def read_file(path: str, start_line: int = 1, max_lines: int = 800) -> str:
         return _err(str(e))
     lines = text.splitlines()
     start = max(1, int(start_line))
-    chunk = lines[start - 1 : start - 1 + max(1, int(max_lines))]
-    out = "\n".join(f"{i}\t{line}" for i, line in enumerate(chunk, start))
-    if len(out) > MAX_READ_CHARS:
-        out = out[:MAX_READ_CHARS] + "\n[truncated]"
-    suffix = ""
-    if start - 1 + len(chunk) < len(lines):
-        suffix = f"\n[{len(lines)} lines total; continue with start_line={start + len(chunk)}]"
-    return out + suffix
+    limit = max(1, int(max_lines))
+    chunk = lines[start - 1 : start - 1 + limit]
+    kept: list[str] = []
+    chars = 0
+    for offset, line in enumerate(chunk):
+        line_no = start + offset
+        entry = f"{line_no}\t{line}"
+        sep = 1 if kept else 0
+        more = line_no < len(lines)
+        reserve = len(f"\n[{len(lines)} lines total; continue with start_line={line_no + 1}]") if more else 0
+        if chars + sep + len(entry) + reserve <= MAX_READ_CHARS:
+            kept.append(entry)
+            chars += sep + len(entry)
+        else:
+            if not kept:
+                trunc = "\n[truncated]"
+                budget = max(0, MAX_READ_CHARS - len(trunc) - reserve)
+                kept.append(entry[:budget] + trunc)
+            break
+    out = "\n".join(kept)
+    if kept and start - 1 + len(kept) < len(lines):
+        out += f"\n[{len(lines)} lines total; continue with start_line={start + len(kept)}]"
+    return out
 
 
 @tool

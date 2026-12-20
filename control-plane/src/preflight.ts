@@ -34,7 +34,7 @@ export interface TickState {
   paused: boolean;
   quota: { daily: number; usedToday: number; reservedInFlight: number };
   inFlight: InFlight[];
-  /** Runs dispatched in the last ~26h (any status); used for hourly/daily cadence. */
+  /** Runs dispatched in the last 7 days (any status); used for failure backoff and hourly/daily cadence. */
   recentRuns?: RecentRun[];
   openPRs: PRInfo[];
   openIssues: IssueInfo[];
@@ -132,25 +132,32 @@ export function closableEpics(
   return out.sort((a, b) => a.epic - b.epic).slice(0, MAX_EPIC_CLOSES_PER_TICK);
 }
 
+export const OVERLOAD_WINDOW_MS = 26 * 3600_000;
 export const OVERLOAD_RETRY_MIN = 60;
 export const OVERLOAD_RETRY_CAP = 3;
 
 /**
  * Pure: open PRs (not needs-human) whose latest reviewer run (subject `pr:N`) failed with stop_reason
  * model_overloaded at least OVERLOAD_RETRY_MIN ago, with fewer than OVERLOAD_RETRY_CAP such failures in the
- * recent window; lowest number first. Factory-PR reviews start only on webhooks, so without this a review cut
- * short by a busy free tier waits for the next push, check suite or approval.
+ * OVERLOAD_WINDOW_MS (26 h) window; lowest number first. Factory-PR reviews start only on webhooks, so
+ * without this a review cut short by a busy free tier waits for the next push, check suite or approval.
  */
 export function overloadedReviews(state: Pick<TickState, "openPRs" | "recentRuns">, now: Date): number[] {
   const out: number[] = [];
+  const nowMs = now.getTime();
   for (const p of state.openPRs) {
     if ((p.labels ?? []).includes("needs-human")) continue;
     const runs = (state.recentRuns ?? [])
-      .filter((r) => r.agent === "reviewer" && r.subject === `pr:${p.number}`)
+      .filter(
+        (r) =>
+          r.agent === "reviewer" &&
+          r.subject === `pr:${p.number}` &&
+          nowMs - Date.parse(r.dispatchedAt) < OVERLOAD_WINDOW_MS,
+      )
       .sort((a, b) => Date.parse(a.dispatchedAt) - Date.parse(b.dispatchedAt));
     const last = runs[runs.length - 1];
     if (!last || last.status !== "failed" || last.stopReason !== "model_overloaded") continue;
-    if (now.getTime() - Date.parse(last.dispatchedAt) < OVERLOAD_RETRY_MIN * 60_000) continue;
+    if (nowMs - Date.parse(last.dispatchedAt) < OVERLOAD_RETRY_MIN * 60_000) continue;
     if (runs.filter((r) => r.stopReason === "model_overloaded").length >= OVERLOAD_RETRY_CAP) continue;
     out.push(p.number);
   }
@@ -220,15 +227,18 @@ export interface TriageCandidate {
 export const FAILURE_STATUSES = ["failed", "timeout", "lost"];
 export const FAILURE_WINDOW_MS = 24 * 3600_000;
 export const FAILURE_CAP = 3;
+export const HARD_FAILURE_WINDOW_MS = 7 * 24 * 3600_000;
+export const HARD_FAILURE_CAP = 5;
+export const TRANSIENT_FAILURE_REASONS = ["model_overloaded", "paid_budget", "billing_blocked"];
 /** Minutes to wait after the 1st and the 2nd recent failure. */
 export const BACKOFF_MIN = [60, 180];
 
 const isoMinute = (ms: number): string => new Date(ms).toISOString().slice(0, 16) + "Z";
 
 /**
- * Pure: per-subject failure backoff. Recent failures are the subject's failed, timed-out or lost runs from the
- * last 24 h that were dispatched after its latest success. Returns `retry-after:<ISO>` while waiting,
- * `failure-cap:<ISO>` at FAILURE_CAP failures, null when the subject may run.
+ * Pure: per-subject failure backoff. Enforces both a 7-day hard cap (HARD_FAILURE_CAP non-transient
+ * failures since the latest success) and the 24 h window (retry after 60 m / 180 m, cap at FAILURE_CAP).
+ * Returns `retry-after:<ISO>` while waiting, `failure-cap:<ISO>` at either cap, null when the subject may run.
  */
 export function failureBackoff(subject: string, recent: RecentRun[], now: Date): string | null {
   const runs = recent.filter((r) => r.subject === subject);
@@ -236,16 +246,25 @@ export function failureBackoff(subject: string, recent: RecentRun[], now: Date):
     .filter((r) => r.status === "success")
     .map((r) => Date.parse(r.dispatchedAt))
     .reduce((a, b) => Math.max(a, b), -Infinity);
+  const nowMs = now.getTime();
+  const hardFailures = runs
+    .filter((r) => FAILURE_STATUSES.includes(r.status) && !TRANSIENT_FAILURE_REASONS.includes(r.stopReason ?? ""))
+    .map((r) => Date.parse(r.dispatchedAt))
+    .filter((t) => nowMs - t < HARD_FAILURE_WINDOW_MS && t > lastSuccess)
+    .sort((a, b) => a - b);
+  if (hardFailures.length >= HARD_FAILURE_CAP) {
+    return `failure-cap:${isoMinute(hardFailures[0] + HARD_FAILURE_WINDOW_MS)}`;
+  }
   const failures = runs
     .filter((r) => FAILURE_STATUSES.includes(r.status))
     .map((r) => Date.parse(r.dispatchedAt))
-    .filter((t) => now.getTime() - t < FAILURE_WINDOW_MS && t > lastSuccess)
+    .filter((t) => nowMs - t < FAILURE_WINDOW_MS && t > lastSuccess)
     .sort((a, b) => a - b);
   const n = failures.length;
   if (n === 0) return null;
   if (n >= FAILURE_CAP) return `failure-cap:${isoMinute(failures[0] + FAILURE_WINDOW_MS)}`;
   const retryAt = failures[n - 1] + BACKOFF_MIN[n - 1] * 60_000;
-  return now.getTime() < retryAt ? `retry-after:${isoMinute(retryAt)}` : null;
+  return nowMs < retryAt ? `retry-after:${isoMinute(retryAt)}` : null;
 }
 
 /**

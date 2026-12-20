@@ -100,6 +100,34 @@ def test_file_tools(ws):
     assert files.edit_file("/etc/x", "create", file_text="a").startswith("error:")
 
 
+def test_read_file_self_clips_at_line_boundaries(ws):
+    assert files.MAX_READ_CHARS == 16_000
+    lines = [f"line-{i:04d}-" + ("x" * 90) for i in range(1, 301)]
+    (ws / "big.txt").write_text("\n".join(lines))
+    part1 = files.read_file("big.txt")
+    assert len(part1) <= 16_000
+    assert "[300 lines total; continue with start_line=" in part1
+    body1, marker = part1.rsplit("\n[300 lines total; continue with start_line=", 1)
+    next_line = int(marker.rstrip("]"))
+    # Last line in part1 is complete (ends with 90 x's) and continues cleanly at next_line
+    last_num, last_text = body1.splitlines()[-1].split("\t", 1)
+    assert int(last_num) == next_line - 1
+    assert last_text == lines[next_line - 2]
+    part2 = files.read_file("big.txt", start_line=next_line)
+    assert part2.startswith(f"{next_line}\t{lines[next_line - 1]}")
+
+    # Single huge line (> 16k) still respects MAX_READ_CHARS
+    (ws / "wide.txt").write_text("Z" * 25_000)
+    wide = files.read_file("wide.txt")
+    assert len(wide) <= 16_000 and wide.endswith("\n[truncated]")
+
+    # 2-line file with oversized line 1 (> 16k) preserves line-2 continuation suffix within 16k
+    (ws / "wide2.txt").write_text(("Z" * 25_000) + "\nsecond line\n")
+    wide2 = files.read_file("wide2.txt")
+    assert len(wide2) <= 16_000
+    assert wide2.endswith("\n[truncated]\n[2 lines total; continue with start_line=2]")
+
+
 def test_shell_checks_commit(ws, set_prof):
     assert "exit_code=0" in shell.shell_in_workspace("echo hi") and "hi" in shell.shell_in_workspace("echo hi")
     assert str(ws.resolve()) in shell.shell_in_workspace("pwd")

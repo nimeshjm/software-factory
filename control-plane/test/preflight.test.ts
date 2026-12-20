@@ -243,8 +243,57 @@ describe("failureBackoff", () => {
     const runs = [rr("denied", 5), rr("started", 5), rr("dispatched", 5), rr("failed", 5, "issue:8")];
     expect(failureBackoff("issue:7", runs, NOW)).toBeNull();
   });
-  it("ignores failures older than 24 h", () => {
+  it("ignores failures older than 24 h (below the 7-day hard cap)", () => {
     expect(failureBackoff("issue:7", [rr("failed", 24 * 60 + 1), rr("failed", 25 * 60), rr("failed", 26 * 60)], NOW)).toBeNull();
+  });
+  it("caps at 5 non-transient failures spread over 7 days until t0+7d", () => {
+    const hAgo = (h: number, stopReason?: string): RecentRun => ({ ...rr("failed", h * 60), ...(stopReason ? { stopReason } : {}) });
+    const runs = [hAgo(72), hAgo(60), hAgo(48), hAgo(36), hAgo(25)];
+    expect(failureBackoff("issue:7", runs, NOW)).toBe("failure-cap:2026-10-25T10:07Z");
+    expect(failureBackoff("issue:7", runs.slice(1), NOW)).toBeNull();
+    expect(failureBackoff("issue:7", [hAgo(7 * 24 + 1), ...runs.slice(1)], NOW)).toBeNull();
+  });
+  it("a success resets the 7-day hard cap", () => {
+    const hAgo = (h: number): RecentRun => rr("failed", h * 60);
+    const sAgo = (h: number): RecentRun => rr("success", h * 60);
+    expect(failureBackoff("issue:7", [hAgo(72), hAgo(60), hAgo(48), hAgo(36), hAgo(25), sAgo(20)], NOW)).toBeNull();
+    expect(failureBackoff("issue:7", [hAgo(72), hAgo(60), hAgo(48), hAgo(36), sAgo(20), rr("failed", 30)], NOW)).toBe(
+      "retry-after:2026-10-21T10:37Z",
+    );
+  });
+  it("excludes model_overloaded, paid_budget and billing_blocked from the 7-day hard cap but keeps 24h backoff", () => {
+    const hAgo = (h: number, stopReason: string): RecentRun => ({ ...rr("failed", h * 60), stopReason });
+    const spread = [
+      hAgo(72, "model_overloaded"),
+      hAgo(60, "paid_budget"),
+      hAgo(48, "billing_blocked"),
+      hAgo(36, "model_overloaded"),
+      hAgo(25, "paid_budget"),
+    ];
+    expect(failureBackoff("issue:7", spread, NOW)).toBeNull();
+    expect(failureBackoff("issue:7", [{ ...rr("failed", 30), stopReason: "model_overloaded" }], NOW)).toBe(
+      "retry-after:2026-10-21T10:37Z",
+    );
+    const day = [
+      { ...rr("failed", 600), stopReason: "model_overloaded" },
+      { ...rr("failed", 300), stopReason: "paid_budget" },
+      { ...rr("failed", 10), stopReason: "billing_blocked" },
+    ];
+    expect(failureBackoff("issue:7", day, NOW)).toBe("failure-cap:2026-10-22T00:07Z");
+  });
+  it("counts null/undefined stopReason and timeout/lost statuses toward the 7-day cap and beats 24h retry-after", () => {
+    const hAgo = (h: number, status = "failed", stopReason?: string | null): RecentRun => ({
+      ...rr(status, h * 60),
+      ...(stopReason !== undefined ? { stopReason } : {}),
+    });
+    const runs = [
+      hAgo(6 * 24, "timeout", null),
+      hAgo(5 * 24, "lost", undefined),
+      hAgo(4 * 24, "failed", null),
+      hAgo(2 * 24, "timeout"),
+      { ...rr("failed", 30), stopReason: null },
+    ];
+    expect(failureBackoff("issue:7", runs, NOW)).toBe("failure-cap:2026-10-22T10:07Z");
   });
 });
 
@@ -337,6 +386,10 @@ describe("overloadedReviews", () => {
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [{ ...rr("failed", 90, "pr:9", "reviewer"), stopReason: "exception" }] }, NOW)).toEqual([]);
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(300), ov(200), ov(100)] }, NOW)).toEqual([]);
     expect(overloadedReviews({ openPRs: [], recentRuns: [ov(90)] }, NOW)).toEqual([]);
+  });
+  it("ignores model_overloaded runs older than 26h", () => {
+    expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(27 * 60)] }, NOW)).toEqual([]);
+    expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(30 * 60), ov(28 * 60), ov(90)] }, NOW)).toEqual([9]);
   });
 });
 

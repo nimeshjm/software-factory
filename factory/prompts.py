@@ -115,14 +115,15 @@ def _context_files(ctx: Path, order: list[str]) -> list[Path]:
 
 
 PLAN_MARKER = "<!-- factory:plan -->"
-# Phases that act on one issue or PR and never use the open issue and PR lists (research looks for overlapping work,
-# triage and the incident responder dedupe against them). The 108 implement prompt spent 11.4k of 29.3k chars on them.
-NO_WORK_LISTS = frozenset({("builder", "plan"), ("builder", "implement"), ("builder", "revise"),
-                           ("bug-fixer", "plan"), ("bug-fixer", "implement"), ("bug-fixer", "revise"),
-                           ("reviewer", "review")})
-# factory.json keys the system prompt's Target profile already renders, plus the deploy, smoke and Honeycomb settings
-# only the verifier and incident responder read; dropped from factory.json for the NO_WORK_LISTS phases.
-PROFILE_KEYS = frozenset({"protected", "secrets", "risk", "context_files", "web", "honeycomb", "smoke", "deploy"})
+# Minimal work-list inclusion: only triage & incident-responder dedupe against open issues, and only research
+# looks for overlapping open PRs. Every other phase acts on a single issue, PR, or feed.
+INCLUDE_OPEN_ISSUES = frozenset({("triage", "triage"), ("incident-responder", "respond")})
+INCLUDE_OPEN_PRS = frozenset({("builder", "research"), ("bug-fixer", "research")})
+# factory.json keys already rendered in the Target profile (or only consumed outside prompts, e.g. amigos/deploy/
+# smoke/honeycomb); stripped from compact factory.json for every agent and phase.
+PROFILE_KEYS = frozenset({
+    "protected", "secrets", "risk", "context_files", "web", "honeycomb", "smoke", "deploy", "amigos",
+})
 FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "cancelled", "action_required", "error"})
 _FAIL_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*fail\s*\|\s*([^|]*?)\s*\|\s*$", re.IGNORECASE)
 _VERDICT_LINE = re.compile(r"^(request_changes|needs_human|comment):\s*(.+)$", re.IGNORECASE)
@@ -171,7 +172,6 @@ def build_task_message(inputs_dir: str | Path, agent: str, phase: str, extra_dir
     rest (name, size, first heading) for the `read_context` tool."""
     d = Path(inputs_dir)
     out: list[str] = []
-    lean = (agent, phase) in NO_WORK_LISTS
     plan_attached = any((base / "plan.md").is_file() for base in [d, *(extra_dirs or [])])
     run = _load(d, "run.json") or {}
     pr = _load(d, "pr.json")
@@ -223,17 +223,21 @@ def build_task_message(inputs_dir: str | Path, agent: str, phase: str, extra_dir
                 diff = diff[:MAX_DIFF_CHARS] + "\n[diff truncated]"
             out.append(untrusted(f"pr #{n} diff", diff))
 
-    for name, label in (("issues.json", "open issues"), ("prs.json", "open pull requests")):
-        data = None if lean else _load(d, name)
+    for name, label, include in (
+        ("issues.json", "open issues", (agent, phase) in INCLUDE_OPEN_ISSUES),
+        ("prs.json", "open pull requests", (agent, phase) in INCLUDE_OPEN_PRS),
+    ):
+        data = _load(d, name) if include else None
         if data is not None:
             out.append(f"## {label}")
             out.append(untrusted(name, json.dumps(data, indent=1)))
 
     factory = _load(d, "factory.json")
-    if factory is not None and lean and isinstance(factory, dict):
+    if isinstance(factory, dict):
         slim = {k: v for k, v in factory.items() if k not in PROFILE_KEYS}
-        out.append("## factory.json (from target main; protected paths, risk, secrets and context files are in the "
-                   "Target profile)\n```json\n" + json.dumps(slim, separators=(",", ":")) + "\n```")
+        if slim:
+            out.append("## factory.json (from target main; protected paths, risk, secrets and context files are in the "
+                       "Target profile)\n```json\n" + json.dumps(slim, separators=(",", ":")) + "\n```")
     elif factory is not None:
         out.append("## factory.json (from target main)\n```json\n" + json.dumps(factory, indent=1) + "\n```")
     deploy = _load(d, "deploy.json")

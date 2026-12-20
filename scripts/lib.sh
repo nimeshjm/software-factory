@@ -57,7 +57,7 @@ csv() { paste -sd, - ; }
 # transient_gh_error <stderr-file>: true when the failure looks transient (HTTP 5xx or a network error
 # from gh or git), so a retry can succeed. A 4xx (validation, permissions, not found) is never transient.
 transient_gh_error() {
-  grep -qiE 'HTTP 5[0-9]{2}|connection (reset|refused|timed out)|could not resolve host|timed? ?out|unexpected EOF|early EOF|TLS handshake|remote end hung up|RPC failed|temporarily unavailable' "$1"
+  grep -qiE 'HTTP 5[0-9]{2}|connection (reset|refused|timed out)|could not resolve host|timed? ?out|unexpected EOF|early EOF|TLS handshake|remote end hung up|RPC failed|temporarily unavailable|something went wrong while executing your query|internal server error|service unavailable|bad gateway|gateway timeout' "$1"
 }
 
 # gh_retry <cmd...>: run a GitHub write (gh or git_auth) and retry transient failures with exponential

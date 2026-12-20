@@ -96,3 +96,52 @@ def test_implement_unverified_checks_forces_draft_and_notes_why(tmp_path):
     assert "--draft" in create
     assert "opened as draft because checks were not verified (run_checks was not called)" in (
         tmp_path / "pr_body.md").read_text()
+
+
+def test_implement_overwrites_orphaned_diverged_remote_branch(tmp_path):
+    env = make_env(tmp_path, [{"name": "run_checks", "status": "ok", "target": "pass"}])
+    origin = tmp_path / "origin.git"
+    other = tmp_path / "other"
+    git("clone", "-q", str(origin), str(other), cwd=tmp_path)
+    git("checkout", "-q", "-b", "feat/100-x", cwd=other)
+    (other / "orphan.txt").write_text("stale\n")
+    git("add", "-A", cwd=other)
+    git("commit", "-q", "-m", "orphaned attempt", cwd=other)
+    git("push", "-q", "origin", "feat/100-x", cwd=other)
+    orphan_oid = git("rev-parse", "HEAD", cwd=other).strip()
+    local_oid = git("rev-parse", "HEAD", cwd=tmp_path / "work").strip()
+    assert orphan_oid != local_oid
+
+    p = subprocess.run([str(ROOT / "scripts/apply-proposal.sh"), "builder", "implement"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert f"overwriting orphaned remote branch 'feat/100-x' ({orphan_oid[:12]}) with no open PR" in p.stderr
+    assert (tmp_path / "out" / "created-pr.txt").read_text() == "55"
+    remote_after = git("ls-remote", "--heads", str(origin), "refs/heads/feat/100-x", cwd=tmp_path).split()[0]
+    assert remote_after == local_oid
+
+
+def test_implement_push_failure_writes_step_error(tmp_path):
+    env = make_env(tmp_path, [{"name": "run_checks", "status": "ok", "target": "pass"}])
+    hook = tmp_path / "origin.git" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'remote rejected' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+    p = subprocess.run([str(ROOT / "scripts/apply-proposal.sh"), "builder", "implement"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode != 0
+    step_err = tmp_path / "out" / "step-error.txt"
+    assert step_err.exists()
+    assert "git push failed for feat/100-x" in step_err.read_text()
+
+
+def test_implement_ls_remote_failure_writes_step_error(tmp_path):
+    env = make_env(tmp_path, [{"name": "run_checks", "status": "ok", "target": "pass"}])
+    git("remote", "set-url", "origin", str(tmp_path / "missing.git"), cwd=tmp_path / "work")
+
+    p = subprocess.run([str(ROOT / "scripts/apply-proposal.sh"), "builder", "implement"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode != 0
+    step_err = tmp_path / "out" / "step-error.txt"
+    assert step_err.exists()
+    assert "git ls-remote failed for feat/100-x" in step_err.read_text()
