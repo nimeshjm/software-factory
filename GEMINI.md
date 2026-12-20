@@ -1,10 +1,10 @@
 # Workspace Preferences
 
-- **Main session / orchestration & planning:** Run on **Neon**, **Carbon**, or **Argon** (Gemini 4 flagship/pro tier).
-- **Subagent implementation:** Delegate scoped implementation tasks to subagents using **Hydrogen** (`Model: "flash"`). Escalate to `Model: "pro"` (or `"inherit"` from a Neon/Carbon/Argon session) only when a delegated task requires complex cross-cutting reasoning.
-- **Research:** Offload codebase lookups and multi-file reads to the built-in read-only `research` subagent (`TypeName: "research"`) on **Hydrogen** (`Model: "flash"`) so raw files stay out of the main session's context (use `Model: "pro"` / `"inherit"` on Neon/Carbon/Argon for complex architectural synthesis; read small targeted line ranges directly only when exact lines are already known).
-- **Review (3rd amigo):** Run a dedicated read-only, fresh-context `factory-reviewer` subagent (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent` on `Model: "pro"` / `"inherit"` **Neon** / **Carbon** / **Argon**, or `Model: "flash"` **Hydrogen** for trivial diffs) to review diffs against `CONTRACTS.md`, invariants, and tests before final verification.
-- **Model tier mapping:** `invoke_subagent` accepts tier aliases (`inherit`, `pro`, `flash`, `flash_lite`), while explicit model selection (session selector, `/swarm`) should prefer Gemini 4 **Neon**, **Carbon**, **Argon**, and **Hydrogen**.
+- **Main session / orchestration & planning:** Run on **Neon**, **Carbon**, or **Orchestrator (Neon / Carbon)** (frontier flagship/planning tier; **Argon** is deprecated and removed).
+- **Subagent implementation:** Delegate scoped implementation tasks to subagents using `Model: "flash"` (**Helium** tier). Escalate to `Model: "pro"` (or `"inherit"` from a Neon/Carbon session) only when a delegated task requires complex cross-cutting reasoning.
+- **Research:** Offload codebase lookups and multi-file reads to the built-in read-only `research` subagent (`TypeName: "research"`) on `Model: "flash"` (**Helium** tier) so raw files stay out of the main session's context (use `Model: "pro"` / `"inherit"` on Neon/Carbon for complex architectural synthesis; read small targeted line ranges directly only when exact lines are already known).
+- **Review (3rd amigo):** Run a dedicated read-only, fresh-context `factory-reviewer` subagent (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent` on `Model: "pro"` / `"inherit"` **Neon** / **Carbon**, or `Model: "flash"` **Helium** for trivial diffs) to review diffs against `CONTRACTS.md`, invariants, and tests before final verification.
+- **Model tier mapping:** `invoke_subagent` defaults to active tier aliases (`inherit`, `pro`, `flash`, `flash_lite` — not deprecated), while explicit model selection (session selector, `/swarm`, or explicit `invoke_subagent` overrides) should prefer **Gemini Neon**, **Gemini Carbon**, **Gemini Helium**, and **Orchestrator (Neon / Carbon)** (**Argon** is deprecated; **Hydrogen** is superseded by **Helium**).
 
 ## Project Overview
 
@@ -43,7 +43,7 @@
 ## Developer Tooling (Antigravity + Gemini)
 
 - **Skills (`.agents/skills/`):**
-  - `factory-orchestrate` — Change workflow from **Neon**/**Carbon**/**Argon** with `CONTRACTS.md`-first updates, `research`/`factory-implementer` on **Hydrogen** (`flash`, `pro` escalation), and fresh-context read-only `factory-reviewer` (`pro`/`inherit`, `flash` for trivial diffs).
+  - `factory-orchestrate` — Change workflow from **Neon**/**Carbon** (or **Orchestrator**) with `CONTRACTS.md`-first updates, `research`/`factory-implementer` on `flash` (**Helium**, `pro` escalation), and fresh-context read-only `factory-reviewer` (`pro`/`inherit`, `flash` for trivial diffs).
   - `factory-audit` — Read-only daily audit of runs, `/status`, and target issue/PR movement against `HANDOFF.md`.
   - `honeycomb-investigate` — Read-only EU Honeycomb queries for failures, 503/429 retries/switches, token bloat, paid spend, guards, and ticks.
   - `plan-issue` — Read-only GitHub issue reader and planner: lists or fetches issues via `gh`, checks `HANDOFF.md`/`CONTRACTS.md`/codebase, and produces an implementation plan for approval.

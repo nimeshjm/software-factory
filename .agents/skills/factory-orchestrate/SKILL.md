@@ -1,6 +1,6 @@
 ---
 name: factory-orchestrate
-description: Run a change to the software factory end to end from a Neon, Carbon, or Argon main session — orient in HANDOFF.md and CONTRACTS.md, run read-only research via research subagents on Hydrogen (flash) or pro for deep architecture, update CONTRACTS.md first, dispatch parallel scoped factory-implementer subagents on Hydrogen (flash) with pro escalation for complex work, run independent fresh-context diff review via factory-reviewer, verify git diff and run full verification, and update HANDOFF.md. Use for planned work or any change spanning multiple areas of the repo.
+description: Run a change to the software factory end to end from a Neon, Carbon, or Orchestrator main session — orient in HANDOFF.md and CONTRACTS.md, run read-only research via research subagents on Helium (flash) or pro for deep architecture, update CONTRACTS.md first, dispatch parallel scoped factory-implementer subagents on Helium (flash) with pro escalation for complex work, run independent fresh-context diff review via factory-reviewer, verify git diff and run full verification, and update HANDOFF.md. Use for planned work or any change spanning multiple areas of the repo.
 ---
 
 # Orchestrating factory work
@@ -9,10 +9,10 @@ The main Antigravity session orchestrates and owns the decisions; subagents do t
 
 | Role | Who | Does |
 |---|---|---|
-| Orchestrate | main session (**Neon** / **Carbon** / **Argon**) | scope, `CONTRACTS.md`, work packages, `git diff` review, full verification, `HANDOFF.md` update |
-| Research | `invoke_subagent` (`TypeName: "research"`, `Model: "flash"` **Hydrogen**; `Model: "pro"` / `"inherit"` **Neon** / **Carbon** / **Argon** for deep architectural questions) | read-only questions about this repo, the target, external APIs, and limits, using [references/factory-researcher.md](./references/factory-researcher.md) |
-| Implement | `factory-implementer` (`define_subagent`, `invoke_subagent` with `Model: "flash"` **Hydrogen**; escalate to `Model: "pro"` **Argon** / **Carbon** / **Neon** only for complex reasoning) | one scoped work package each, with tests and area checks, using [references/factory-implementer.md](./references/factory-implementer.md) |
-| Review | `factory-reviewer` (`define_subagent` with `EnableWriteTools: false`, fresh-context `invoke_subagent` with `Model: "pro"` / `"inherit"` **Neon** / **Carbon** / **Argon**; `Model: "flash"` **Hydrogen** for trivial diffs) | independent 3rd-amigo diff review against `CONTRACTS.md`, invariants, tests, edge cases, and WCAG/security, using [references/factory-reviewer.md](./references/factory-reviewer.md) |
+| Orchestrate | main session (**Neon** / **Carbon** / **Orchestrator**) | scope, `CONTRACTS.md`, work packages, `git diff` review, full verification, `HANDOFF.md` update |
+| Research | `invoke_subagent` (`TypeName: "research"`, `Model: "flash"` **Helium**; `Model: "pro"` / `"inherit"` **Neon** / **Carbon** for deep architectural questions) | read-only questions about this repo, the target, external APIs, and limits, using [references/factory-researcher.md](./references/factory-researcher.md) |
+| Implement | `factory-implementer` (`define_subagent`, `invoke_subagent` with `Model: "flash"` **Helium**; escalate to `Model: "pro"` **Neon** / **Carbon** only for complex reasoning) | one scoped work package each, with tests and area checks, using [references/factory-implementer.md](./references/factory-implementer.md) |
+| Review | `factory-reviewer` (`define_subagent` with `EnableWriteTools: false`, fresh-context `invoke_subagent` with `Model: "pro"` / `"inherit"` **Neon** / **Carbon**; `Model: "flash"` **Helium** for trivial diffs) | independent 3rd-amigo diff review against `CONTRACTS.md`, invariants, tests, edge cases, and WCAG/security, using [references/factory-reviewer.md](./references/factory-reviewer.md) |
 
 ## 1. Orient
 
@@ -20,7 +20,7 @@ Read `HANDOFF.md`, then `CONTRACTS.md` `## Index` and open only the sections the
 
 ## 2. Research (only what is still unknown)
 
-Spawn read-only research subagents via `invoke_subagent` with `TypeName: "research"` and `Model: "flash"` (**Hydrogen**) for standard read-only lookups, in parallel when independent; use `Model: "pro"` or `"inherit"` (**Neon** / **Carbon** / **Argon**) for deep architectural questions. Pass the role instructions from [references/factory-researcher.md](./references/factory-researcher.md), give each subagent a narrow question, and state what is already known. Skip research when the answer is a lookup you can do directly in a couple of tool calls.
+Spawn read-only research subagents via `invoke_subagent` with `TypeName: "research"` and `Model: "flash"` (**Helium**) for standard read-only lookups, in parallel when independent; use `Model: "pro"` or `"inherit"` (**Neon** / **Carbon**) for deep architectural questions. Pass the role instructions from [references/factory-researcher.md](./references/factory-researcher.md), give each subagent a narrow question, and state what is already known. Skip research when the answer is a lookup you can do directly in a couple of tool calls.
 
 ## 3. Contract first
 
@@ -33,7 +33,7 @@ Split the change into packages with disjoint file sets, usually one per area. De
 - `EnableWriteTools: true`
 - system prompt from [references/factory-implementer.md](./references/factory-implementer.md)
 
-Invoke each package via `invoke_subagent` with `TypeName: "factory-implementer"` and `Model: "flash"` (**Hydrogen**) for scoped packages; escalate to `Model: "pro"` (**Argon** / **Carbon** / **Neon**) only when a package requires complex reasoning. Brief each subagent with:
+Invoke each package via `invoke_subagent` with `TypeName: "factory-implementer"` and `Model: "flash"` (**Helium**) for scoped packages; escalate to `Model: "pro"` (**Neon** / **Carbon**) only when a package requires complex reasoning. Brief each subagent with:
 - the goal and the `CONTRACTS.md` sections it implements;
 - the exact files it owns, and that it must not touch others;
 - the acceptance checks (named tests, commands);
@@ -48,7 +48,7 @@ Before running final verification and handing off, run an independent 3rd-amigo 
 - `EnableWriteTools: false`
 - system prompt from [references/factory-reviewer.md](./references/factory-reviewer.md)
 
-Invoke a fresh-context `factory-reviewer` via `invoke_subagent` (`TypeName: "factory-reviewer"`, default `Model: "pro"` or `"inherit"` **Neon** / **Carbon** / **Argon**; `Model: "flash"` **Hydrogen** for trivial diffs), passing:
+Invoke a fresh-context `factory-reviewer` via `invoke_subagent` (`TypeName: "factory-reviewer"`, default `Model: "pro"` or `"inherit"` **Neon** / **Carbon**; `Model: "flash"` **Helium** for trivial diffs), passing:
 - the current `git diff` and any untracked file paths/contents;
 - the relevant `CONTRACTS.md` sections and work-package acceptance checks.
 

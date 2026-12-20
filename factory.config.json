@@ -22,12 +22,12 @@
     "usd_per_gbp": 1.25,
     "daily_paid_cap_usd": 0.5,
     "run_paid_cap_usd": 0.3,
-    "prices_source": "Gemini Developer API pricing page (aistudio.google.com/docs/pricing), read 2026-11-24. gemini-3.8-flash is $0.75/$3.75 until 2026-12-31 and $1.50/$7.50 from 2027-01-01; the later price is used. Unknown models are priced at the dearest entry.",
+    "prices_source": "Gemini Developer API pricing page (aistudio.google.com/docs/pricing), read 2026-11-24 for gemini-3.8-flash / flash-lite models and 2026-12-20 for gemini-helium ($1.50/$7.50 per 1M tokens, $0.075 implicit cached input). gemini-3.8-flash is $0.75/$3.75 until 2026-12-31 and $1.50/$7.50 from 2027-01-01; the later price is used. Unknown models are priced at the dearest entry.",
     "prices_usd_per_m": {
       "gemini-3.5-flash-lite": {"input": 0.3, "output": 2.5, "cached_input": 0.03},
       "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.5, "cached_input": 0.025},
       "gemini-3.8-flash": {"input": 1.5, "output": 7.5, "cached_input": 0.15},
-      "gemini-4-hydrogen": {"input": 1.5, "output": 7.5, "cached_input": 0.15}
+      "gemini-helium": {"input": 1.5, "output": 7.5, "cached_input": 0.075}
     }
   },
   "quota": {
@@ -52,7 +52,7 @@
       "model_id": "gemini-3.5-flash-lite",
       "fallback_model_ids": [
         "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen"
+        "gemini-helium"
       ],
       "params": {
         "temperature": 0.2,
@@ -71,7 +71,7 @@
       "first_event_timeout_s": 120,
       "overload_waits": 2,
       "fallback_model_ids": [
-        "gemini-4-hydrogen",
+        "gemini-helium",
         "gemini-3.5-flash-lite"
       ],
       "paid_model_ids": [
@@ -91,7 +91,7 @@
       "first_event_timeout_s": 120,
       "overload_waits": 2,
       "fallback_model_ids": [
-        "gemini-4-hydrogen",
+        "gemini-helium",
         "gemini-3.5-flash-lite"
       ],
       "paid_model_ids": [
@@ -110,7 +110,7 @@
       "model_id": "gemini-3.5-flash-lite",
       "fallback_model_ids": [
         "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen"
+        "gemini-helium"
       ],
       "max_model_calls": 25,
       "params": {
@@ -129,7 +129,7 @@
       "model_id": "gemini-3.5-flash-lite",
       "fallback_model_ids": [
         "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen"
+        "gemini-helium"
       ],
       "max_model_calls": 15,
       "total_tokens": 300000,

@@ -38,7 +38,7 @@ Default to the current repository (`software-factory`, i.e., `gh` without `-R`).
   ```sh
   gh pr list --state open --limit 20 --json number,title,headRefName,url
   ```
-- Inspect relevant code directly for targeted lookups, or delegate broader exploration to a read-only `research` subagent (`TypeName: "research"`, `Model: "flash"` **Hydrogen** for standard lookups; `Model: "pro"` or `"inherit"` for deep architectural synthesis).
+- Inspect relevant code directly for targeted lookups, or delegate broader exploration to a read-only `research` subagent (`TypeName: "research"`, `Model: "flash"` **Helium** for standard lookups; `Model: "pro"` or `"inherit"` **Neon** / **Carbon** for deep architectural synthesis).
 - If the issue has ambiguity or meaningful design tradeoffs, ask clarifying questions before finalizing the plan.
 
 ## 3. Produce the plan
