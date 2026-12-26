@@ -13,7 +13,7 @@ def test_resolve_overrides():
     cfg = C.load_config()
     r = C.resolve_run_spec(cfg, "builder", "research")
     assert r.tools == ["read_file", "list_files", "search_files", "fetch_url", "web_search"] and r.max_model_calls == 25
-    # research runs on strong (flash-lite): 3.8 Flash and Helium/Hydrogen were overloaded too often for a 10-minute phase
+    # research runs on strong (flash-lite): 3.8 Flash and Helium were overloaded too often for a 10-minute phase
     assert r.model_key == "strong" and r.model_id == "gemini-3.5-flash-lite"
     assert r.fallback_model_ids == ("gemini-3.1-flash-lite", "gemini-helium")
     assert r.paid_model_ids == ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
