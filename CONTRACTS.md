@@ -4,27 +4,29 @@ Shared shapes across `factory/`, `.github/` + `scripts/`, `control-plane/`, and 
 
 ## Index
 - `L5` `## Index` — Section map & line numbers
-- `L29` `## Principles` — Trust boundary, output invariant, policy split
-- `L34` `## Directories at run time (GitHub Actions job)` — Runner paths
-- `L40` `## Harness CLI` — `factory.run`, guards, oversize refinement
-- `L52` `## inputs/*.json` — Input JSONs, `pr.json`, prompt inlining & trims
-- `L72` `## out/result.json` — Metrics, model switches, `ToolCallLog`
-- `L78` `## out/proposal.json (per agent, Pydantic models in factory/schemas/)` — Proposal schemas
-- `L89` `## Branch and title conventions` — Branch patterns & comment markers
-- `L94` `## Labels` — State machine, `Plan hold`, `Triage size enforcement`, `Resume`, `Epics`, `Revise loop`, `GitHub writes`
-- `L104` `## Light/dark` — `classify_autonomy` (`dark` vs `lit`)
-- `L107` `## Merge policy (`factory.policy.merge_policy`)` — Merge gates, Dependabot, `Merge blocked after approval`
-- `L113` `## Control plane HTTP (bearer `FACTORY_TOKEN` unless noted)` — Worker API, `/dashboard`, `Tick candidates`, backoff, webhooks
-- `L127` `## Honeycomb events` — Datasets, OTLP/JSON events, `PromptStats`, `Board as code`
-- `L137` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
-- `L142` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard CLIs
-- `L157` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`
-- `L166` `## Model routing, fallback & paid budget` — `Model fallback`, `Model routing`, `Key tiers`, `Daily paid budget`, `Billing block`
-- `L175` `## Stop reasons in result.json` — `stop_reason` values & precedence
-- `L186` `## Post-step rules the scripts must honour` — Apply, `Review event`, `Reviewer on an unchanged head`, `Salvage`, `Plan comment`, `Amigos footer`
-- `L197` `## Three amigos` — Human/agent boundary contract links
-- `L200` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
-- `L207` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
+- `L31` `## Principles` — Trust boundary, output invariant, policy split
+- `L36` `## Directories at run time (GitHub Actions job)` — Runner paths
+- `L42` `## Harness CLI` — `factory.run`, guards, oversize refinement
+- `L54` `## inputs/*.json` — Input JSONs, `pr.json`, prompt inlining & trims
+- `L74` `## out/result.json` — Metrics, model switches, `ToolCallLog`, companion artifacts
+- `L81` `## out/proposal.json (per agent, Pydantic models in factory/schemas/)` — Proposal schemas
+- `L92` `## Branch and title conventions` — Branch patterns & comment markers
+- `L97` `## Labels` — State machine, `Plan hold`, `Triage size enforcement`, `Resume`, `Epics`, `Revise loop`, `GitHub writes`
+- `L107` `## Light/dark` — `classify_autonomy` (`dark` vs `lit`)
+- `L110` `## Merge policy (`factory.policy.merge_policy`)` — Merge gates, Dependabot, `Merge blocked after approval`
+- `L116` `## Control plane HTTP (bearer `FACTORY_TOKEN` unless noted)` — Worker API, `/dashboard`, `Tick candidates`, backoff, webhooks
+- `L130` `## Honeycomb events` — Datasets, OTLP/JSON events, `PromptStats`, `factory.score`, `Board as code`
+- `L140` `## Workflow wrappers` — Wrapper inputs, `phases` vs `extra_phases`, config sync
+- `L145` `## Harness CLIs used by the scripts (implemented in `factory/`)` — Policy/schema/guard/scorer/benchmark CLIs
+- `L164` `## Web research (`web_search`, `fetch_url`) and spikes` — Web tools, spikes, `Findings checks`
+- `L173` `## Model routing, fallback & paid budget` — `Model fallback`, `Model routing`, `Key tiers`, `Daily paid budget`, `Billing block`
+- `L182` `## Stop reasons in result.json` — `stop_reason` values & precedence
+- `L193` `## Post-step rules the scripts must honour` — Apply, `Review event`, `Reviewer on an unchanged head`, `Salvage`, `Plan comment`, `Amigos footer`
+- `L204` `## Three amigos` — Human/agent boundary contract links
+- `L207` `## Security triage (`security-triage` agent)` — Alert gather, guard, prompt/apply, pickup
+- `L214` `## Scorers` — Post-run rubrics, deterministic checks, sampling, `grade_run`
+- `L222` `## Benchmarks` — SHA-pinned replay suite, isolation, budgets, reports
+- `L229` `## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)` — Schema, baseline, validation, prompt rendering
 
 ## Principles
 - **Agents propose, pipelines act.** Process env gets `GEMINI_API_KEY`, optional `GEMINI_FREE_API_KEY`, `HONEYCOMB_QUERY_KEY` (`incident-responder` only, read-only `<KEY_ID>:<KEY_SECRET>` → `Authorization: Bearer` to `factory.config.json#honeycomb.mcp_url`), and `TAVILY_API_KEY` (`builder`/`bug-fixer` tool-only, never exported); never GitHub/Cloudflare/smoke tokens.
@@ -74,6 +76,7 @@ Shared shapes across `factory/`, `.github/` + `scripts/`, `control-plane/`, and 
 - `usage` sums finished calls (preserved on `exception`/`quota_cap`/`timeout`).
 - `model_ids_used`: ordered distinct ids (`[]` for fake model); `model_switches`: `reason` ∈ `daily_quota|unresponsive:<detail>|<tier>_key:<reason>`.
 - `tool_calls` (≤200): `target` (URL, query, path, command, or `run_checks` `"pass"|"fail"|"none"`, redacted ≤200 chars), `status` (`ok|error|blocked`), `http_status|null`, `result_chars`. `ToolCallLog` logs `[tool] ...` to stderr and emits `factory.tool_call` on Strands cycle span.
+- **Companion artifacts:** every `factory.run` finish writes bounded, secret-scrubbed `out/transcript.json` (`<= 200k` chars, compact per-turn `role` + `items`, reasoning signatures omitted, recursive `redact()` + `scan_obj()`); `implement`/`revise` also write bounded, secret-scrubbed `out/diff.patch` (`<= 200k` chars, `git diff --no-ext-diff --no-textconv <start_head|commit_sha>`) when `WORKSPACE` is a git repo. Export errors never block `out/result.json` or `telemetry.flush()`. `scripts/run-phases.sh` copies both into `out/phases/<phase>/` so `Upload artifacts` captures them. `factory.scorers grade` writes `out/scores.json` (`ScoreReport`).
 
 ## out/proposal.json (per agent, Pydantic models in factory/schemas/)
 - `triage` `TriageProposal`: `{issues[{number, labels_add[], labels_remove[], comment|null}], new_issues[{title, body, labels[], parent|null}], summary}`
@@ -129,8 +132,8 @@ Two EU datasets (`factory.config.json#honeycomb.api_base`, 100% sampled, no join
 - **`factory`** (`HONEYCOMB_DATASET`): plain JSON (`service: "factory-control-plane"`, `honeycomb.ts`).
 - **`software-factory`** (`OTEL_SERVICE_NAME`): OTLP spans (`invoke_agent`, `execute_event_loop_cycle`, `chat`, `execute_tool`) + span events (`meta.annotation_type=span_event`), attrs `factory.run_id`, `factory.agent`, `factory.phase`, `gen_ai.conversation.id`, `gen_ai.agent.name`, `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental`.
 - **Control plane events:** `run.started {run_id, agent, subject, phase, trigger, workflow_run_url, queue_s}`; `run.finished {run_id, agent, subject, trigger, status, stop_reason, phase, error, model_calls, reserved_calls, throttles, usage.{input_tokens,output_tokens,total_tokens}, duration_s, queue_s, issue_number, pr_number, workflow_run_url, dry_run, verdict, paid_cost_usd, free_key}` (`mark_lost`: `lost`/`timeout_no_report`, `error` ≤300, `verdict` ∈ `approve|request_changes|comment|needs_human|null`); `pr.closed {pr_number, issue_number, agent, merged, outcome, revised, needs_human, autonomy, author, merged_by, open_s}` (`outcome` ∈ `merged_first_pass|merged_after_revise|closed_unmerged`, `autonomy` ∈ `lit|dark|null`); `pr.opened {pr_number, issue_number, agent, draft, author}`; `epic.closed {epic_number, trigger, trigger_issue?, closed_children?}`; `tick.decision {kind, agent?, subject?, run_id?, reserved?, reason?, epic?, closed_children?, ok?}` (`dispatch|mark_lost|close_epic|skip`); `tick.error {error}`; `webhook.decision {event, ...}`.
-- **Harness spans & events:** model spans (`gen_ai.usage.*`, `factory.model_id`); `factory.tool_call {factory.tool.name, factory.tool.target, factory.tool.status, factory.tool.http_status?, factory.tool.result_chars, factory.tool.result_tokens}`; `tool_guard.blocked {rule, ...}`; `<guard>.event {guard, rule, detail}`; `factory.model_switch {factory.model.from, factory.model.to, factory.model.reason}`; `factory.model_retry {factory.model_id, factory.retry.reason, factory.retry.attempt}` (`throttled_wait|overload_wait|throttled|stall|server_error|transport_error|daily_quota`).
-- **Derived columns (`docs/honeycomb/derived_columns.json`):** `factory` (`agent_d`, `calls_ratio`, `run_ok`, `pr_merged`, `pr_first_pass`, `reason_d`, `event_ts`) and `software-factory` (`model_d`, `agent_d`, `dry_run`, `is_chat`, `is_retry`, `is_tool_call`, `cache_hit_ratio`, `task_section_d`); `agent_d` & `dry_run` span both for preset filters.
+- **Harness spans & events:** model spans (`gen_ai.usage.*`, `factory.model_id`); `factory.tool_call {factory.tool.name, factory.tool.target, factory.tool.status, factory.tool.http_status?, factory.tool.result_chars, factory.tool.result_tokens}`; `tool_guard.blocked {rule, ...}`; `<guard>.event {guard, rule, detail}`; `factory.model_switch {factory.model.from, factory.model.to, factory.model.reason}`; `factory.model_retry {factory.model_id, factory.retry.reason, factory.retry.attempt}` (`throttled_wait|overload_wait|throttled|stall|server_error|transport_error|daily_quota`); `factory.score {factory.run_id, factory.agent, factory.phase, factory.scorer.slug, factory.scorer.label, factory.scorer.score, factory.scorer.passed, factory.scorer.deterministic_flags}` (emitted by `factory.scorers` on span `factory.scorer`).
+- **Derived columns (`docs/honeycomb/derived_columns.json`):** `factory` (`agent_d`, `calls_ratio`, `run_ok`, `pr_merged`, `pr_first_pass`, `reason_d`, `event_ts`) and `software-factory` (`model_d`, `agent_d`, `dry_run`, `is_chat`, `is_retry`, `is_tool_call`, `cache_hit_ratio`, `task_section_d`, `score_passed`); `agent_d` & `dry_run` span both for preset filters.
 - **PromptStats (`factory/guards/prompt_stats.py`):** every `BeforeModelCallEvent` emits `factory.prompt {request, messages, tools, total_chars, total_tokens, history_tokens, system_tokens, tools_tokens, task_tokens, tool_results_tokens, assistant_text_tokens, tool_args_tokens, edit_args_tokens, other_tokens, projected_tokens}` (`factory.prompt.*`); request 1 emits `factory.task_section` (≤40; `(preamble)`, ` #2`): `{factory.task.part, factory.task.section, factory.task.section_order, factory.task.section_chars, factory.task.section_tokens}` (`ceil(chars/4)`).
 - **Board as code (`docs/honeycomb/`):** `derived_columns.json`, `board.json` + `panels/` (`factory`), `prompts/board.json` + `prompts/panels/` (`factory-prompts`), `triggers.json`; applied by `scripts/honeycomb-board.sh [--dry-run] [--triggers]` (`HONEYCOMB_CONFIG_KEY`, `HONEYCOMB_RECIPIENT_ID`; [`docs/SETUP.md#honeycomb-board`](docs/SETUP.md#honeycomb-board)).
 
@@ -153,6 +156,10 @@ Run via `uv run python -m ...`:
 - `factory.policy amigos --factory inputs/factory.json` → `{"product", "development", "testing", "two_hats", "any"}`
 - `factory.schemas check-context --profile inputs/factory.json --root <dir>` → exit `0` if ≤ `limits.max_context_chars`, else `1`
 - `factory.tools.honeycomb --profile inputs/factory.json --agent <agent> --out inputs/honeycomb.json [--deploy inputs/deploy.json]` → Honeycomb MCP `run_query` (`$HONEYCOMB_QUERY_KEY`), exit `0`/`1`
+- `factory.scorers validate [--dir scorers/]` → validates `*/scorer.md` frontmatter & rubrics (exit `0`/`1`)
+- `factory.scorers grade --out out/ [--inputs inputs/] [--scorers-dir scorers/] [--scorer <slug> | --all] [--all-phases] [--fake-model] [--budget-cap-usd 0.0] [--no-telemetry]` → writes `out/scores.json` (`ScoreReport`)
+- `factory.benchmarks validate --suite <dir>` → validates `suite.yaml`, `tasks/*.yaml`, SHAs, agents/phases, scorers (exit `0`/`1`)
+- `factory.benchmarks run --suite <dir> [--config <name> ...] [--task <slug> ...] [--repo <path>] [--out <dir>] [--fake-model] [--baseline <report.json>]` → writes `report.json` + `report.md` (exit `0` iff all executed tasks pass with no baseline regressions)
 
 ## Web research (`web_search`, `fetch_url`) and spikes
 Available in `builder`/`bug-fixer` `research` and `builder` `spike`-labelled `implement` only (never `plan`, `revise`, `bug-fixer` `implement`, or non-`spike` `builder` `implement`) when `profile.web.allowed_hosts` non-empty; output is untrusted literal data.
@@ -204,8 +211,23 @@ Turns target alerts into `bug` issues and closes resolved ones (`triage`, read/l
 - **Harness & Apply (`apply_security`):** missing/all-false feeds → `stop_reason: "no_inputs"`, exit `1`; partial proceeds in `<untrusted source="security.json">`. Apply caps ≤5 new issues/run; skips `existing_issue`, non-null tracked signature, or Dependabot `open_pr`; adds `bug`, `security`, `status:backlog`, `factory:accepted`, recomputed `priority:<P>`, `needs-human` (`secret_scanning`, non-`direct` Dependabot, `lit_dependencies`), `risk:high` fallback; `resolved` (`signature: null`) gets `<!-- factory:security:resolved -->`, `status:done`, closed.
 - **Control plane & labels:** `security` in `labels.other`; `AGENT_SPECS["security-triage"] = {maxModelCalls: 15, timeoutMinutes: 10}`; 06:00 UTC tick + `code_scanning_alert` (`created`, `appeared_in_branch`) / `dependabot_alert` (`created`) webhooks (60m debounce, bot exempt).
 
+## Scorers
+Post-run advisory quality grading (`factory/scorers/`, rubrics in `scorers/<slug>/scorer.md`). Never added to `factory.config.json#agents` / `AGENT_SPECS` / `daily_model_calls`.
+- **Config (`factory.config.json#scorers`):** `{"enabled": false, "dir": "scorers", "default_model": "cheap", "budget_cap_usd": 0.0}`. `.github/workflows/agent-run.yml` runs `factory.scorers grade` as a `continue-on-error: true` post-step between `Salvage failed run` and `Upload artifacts` only when `scorers.enabled == true` (passes `GEMINI_FREE_API_KEY`, `GEMINI_API_KEY`, `OTEL_*`/`HONEYCOMB_API_KEY`; no GitHub/Cloudflare/smoke tokens).
+- **Rubric format (`scorers/<slug>/scorer.md`, `ScorerSpec`, `extra="forbid"`):** YAML frontmatter `{slug, description, targets: {agents[], phases[]}, model: "cheap", sampling_rate: 0..1, passing_score: 0..1, labels: [{name, score}] (>=2, unique case-insensitive), deterministic_checks[]}` + non-empty Markdown rubric body; `slug` must match parent directory name. Starter target-agnostic rubrics: `test-quality`, `plan-adherence`, `run-efficiency` (scanned by `tests/test_no_target_leaks.py`).
+- **Deterministic pre-checks (`factory/scorers/checks.py`):** `no_net_test_deletion` (fails when unified diff removes more test declarations than it adds across JS/TS/Python/Go/Rust test files), `plan_file_drift` (fails when touched diff paths include files outside resolved `plan.files`; passes when no plan list exists). Failed checks populate `deterministic_flags` and force `passed: false` regardless of judge label.
+- **Sampling & skips:** deterministic SHA-256 hash of `f"{run_id}:{slug}"` compared against `sampling_rate`; runs with `stop_reason` ∈ `("no_work", "reused_review")` are skipped cleanly (`skipped_reason: "stop_reason:<reason>"`).
+- **Judge execution (`factory/scorers/runner.py`):** reusable Python entrypoint `grade_run(out_dir, ...) -> ScoreReport` (invoked directly by `factory/benchmarks/`). Calls `strands.Agent(model=FactoryGeminiModel(...), tools=[], callback_handler=None)` with `structured_output_model=JudgeVerdict` (so `FactoryGeminiModel.stream()` handles retries/fallbacks/tier walking/cost accounting; `budget_cap_usd: 0.0` stays free-tier-only). Wraps `result.json`, `proposal.json`, `transcript.json` (clipped 40k), and `diff.patch` (clipped 40k) in `<untrusted>` blocks. Writes `out/scores.json` (`ScoreReport{run_id, agent, phase, skipped_reason, scores: ScoreResult[], paid_cost_usd}`).
+
+## Benchmarks
+Standalone SHA-pinned task replay harness (`factory/benchmarks/`). Never added to `factory.config.json#agents` / `AGENT_SPECS` / `daily_model_calls`.
+- **Suite layout:** `suite.yaml` (`BenchmarkSuite`, `extra="forbid"`: `{schema_version: 1, name, target_repo, repo_path|null, budget_cap_usd: 0.0, configurations: {<name>: {models, context, prompts_root, fake_model, fake_script}}, scorers[]}`) and `tasks/<slug>.yaml` (`BenchmarkTask`, `extra="forbid"`: `{slug, description, agent, phases[], starting_ref (40-char lowercase hex SHA), inputs_dir, expected{stop_reason_in, proposal_valid, checks_passed, max_diff_files, max_diff_lines, max_total_tokens, max_model_calls, forbid_net_test_deletion, forbidden_paths}}`).
+- **Isolation & cleanup:** strips `GITHUB_*`, `GH_*`, `CLOUDFLARE_*`, `FACTORY_TOKEN`, `SMOKE_AUTH_TOKEN`, `HONEYCOMB_*`, `OTEL_*`, `TAVILY_API_KEY` from replay subprocess env (and strips `GEMINI_*` when `fake_model`). Checks out `starting_ref` strictly in an isolated temp git worktree (or detached clone of a `.bundle` file), always cleaned in `finally`. Writes synthetic `run.json` (`trigger: "benchmark"`, `commit_sha: starting_ref`, `dry_run: true`).
+- **Evaluation & budgets:** executes `factory.run` across `task.phases`, shares `out/research.md`/`out/plan.md`, computes diff counts via `factory.policy.merge.diff_stats`, checks `forbid_net_test_deletion` via `factory.scorers.checks.check_no_net_test_deletion`, invokes `factory.scorers.runner.grade_run` when `suite.scorers` is non-empty (`respect_sampling=False`, `emit_telemetry=False`), and enforces cumulative `budget_cap_usd` across `(config, task)` pairs (marking remaining tasks `status: "budget_exceeded"`).
+- **Reports (`factory/benchmarks/report.py`):** writes `report.json` (`BenchmarkReport`) and `report.md` (config summary, per-task matrix, `## Regressions` vs `--baseline`: pass→fail, scorer pass→fail, `>20%` `total_tokens` increase). Starter target-agnostic suite under `benchmarks/synthetic/` (uses `repo.bundle`, scanned by `tests/test_no_target_leaks.py`); target suites live outside `factory/`/`agents/`/`scorers/` (documented in `docs/BENCHMARKS.md`).
+
 ## Target profile (`factory.yml` in the target repo → `inputs/factory.json`)
 Read from default branch only; normalised pre-model via `validate-profile --write` (missing/invalid fails run). Canonical schema/defaults in [`factory/schemas/target_profile.py`](factory/schemas/target_profile.py) and [`templates/target/factory.yml`](templates/target/factory.yml) (`TargetProfile`, `extra="forbid"`, strings ≤400, lists ≤50).
 - **Keys (`factory/schemas/target_profile.py`, `templates/target/factory.yml`):** `dark_paths`, `lit_dependencies`, `dark_dependency_bumps`, `limits` (`300/8/3/60000`), `amigos` (≤10/role), `plan_review.hold_on` (`["risk:high"]`), `toolchain`, `protected`, `secrets`, `context_files`, `risk`, `smoke` (`version`, `paths`, `expect`; legacy `version_path` → `version.path` + `x-dashboard-token`), `deploy`, `web.allowed_hosts`, `honeycomb` (`enabled`, `dataset`, `environment`, `liveness`, `errors`).
 - **Additive baselines:** `fetch_url` (`https`, public hosts, 200 KB/2 MB JSON, 20/10/10s), shell deny (`factory/guards/tool_guard.py`), path deny (`WORKSPACE`, `.git/**`, `.github/**`, `factory.yml`), secret scan (`factory/guards/output_guard.py`), never-export env (`GEMINI`, `TAVILY`, `GITHUB_`, `GH_`, `OTEL_`, `HONEYCOMB`, `FACTORY_`, `ACTIONS_`, `RUNNER_`). `classify_autonomy` forces `autonomy:lit` on `factory.yml`/`.github/**`.
-- **Validation, prompts & config split:** `amigos` match GitHub lowercase username regex (never in prompts); `hold_on` rejects `plan:approved`/`needs-human`/`status:*` (≤20); `honeycomb.enabled` requires `dataset` + `environment`; `SMOKE_AUTH_TOKEN` replaces `DASHBOARD_TOKEN`. Every prompt includes `{{target_profile}}` → `## Target profile`. `factory.config.json` owns `target`, `factory`, `allowed_hosts`, `billing`, `quota`, `models`, `context`, `agents`, `honeycomb{api_base, mcp_url}`, `labels`; target-specific rules live in `factory.yml`.
+- **Validation, prompts & config split:** `amigos` match GitHub lowercase username regex (never in prompts); `hold_on` rejects `plan:approved`/`needs-human`/`status:*` (≤20); `honeycomb.enabled` requires `dataset` + `environment`; `SMOKE_AUTH_TOKEN` replaces `DASHBOARD_TOKEN`. Every prompt includes `{{target_profile}}` → `## Target profile`. `factory.config.json` owns `target`, `factory`, `allowed_hosts`, `billing`, `quota`, `scorers`, `models`, `context`, `agents`, `honeycomb{api_base, mcp_url}`, `labels`; target-specific rules live in `factory.yml`.

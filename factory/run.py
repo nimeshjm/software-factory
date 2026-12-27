@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import telemetry
+from .artifacts import build_diff_patch, build_transcript, capture_git_head, serialize_transcript
 from .config import (ROOT, WEB_TOOLS, ProfileError, apply_spike_model, issue_labels, load_config, load_profile,
                      resolve_run_spec)
 from .guards import ContextGuard, GuardLog, LatencyGuard, PromptStats, QuotaGuard, ToolCallLog, ToolGuard, build_context_kwargs
@@ -340,6 +341,9 @@ def run(args: argparse.Namespace) -> int:
     tool_log: ToolCallLog | None = None
     agent: Any = None
     model: Any = None
+    profile: Any = None
+    ws_path: Path | None = None
+    start_head: str | None = None
     result = RunResult(run_id=str(run_id), agent=args.agent, phase=args.phase, success=False,
                        stop_reason="not_started", dry_run=bool(args.dry_run))
     try:
@@ -350,6 +354,9 @@ def run(args: argparse.Namespace) -> int:
             result.stop_reason = "profile_invalid"
             result.error = redact(str(e))[:1000]
             return 1
+        ws_path = workspace_root() if os.environ.get("WORKSPACE") else None
+        if args.phase in ("implement", "revise"):
+            start_head = capture_git_head(ws_path)
         if args.agent == "security-triage":
             no_inputs = _security_no_inputs(inputs)
             if no_inputs:
@@ -591,6 +598,19 @@ def run(args: argparse.Namespace) -> int:
         result.model_switches = [ModelSwitch.model_validate(s) for s in result.model_switches]  # live dicts from the model
         result.guard_events = [GuardEvent(**e) for e in log.events]
         result.tool_calls = [ToolCall(**c) for c in tool_log.calls] if tool_log else []
+        try:
+            messages = getattr(agent, "messages", []) if agent is not None else []
+            transcript = build_transcript(
+                messages, run_id=result.run_id, agent=args.agent, phase=args.phase, profile=profile,
+            )
+            _write(out, "transcript.json", serialize_transcript(transcript))
+            if args.phase in ("implement", "revise"):
+                base_ref = start_head or (run_json.get("commit_sha") or None)
+                patch = build_diff_patch(ws_path, base_ref, profile=profile)
+                if patch is not None:
+                    _write(out, "diff.patch", patch)
+        except Exception:  # noqa: BLE001 - companion exports must never block result.json
+            pass
         _write(out, "result.json", result.model_dump_json(indent=2))
         telemetry.flush()
     return 0 if result.success else 1

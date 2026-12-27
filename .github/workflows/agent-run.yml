@@ -319,6 +319,27 @@ jobs:
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
         run: scripts/salvage-run.sh
 
+      - name: Score run (advisory)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_FREE_API_KEY: ${{ secrets.GEMINI_FREE_API_KEY }}
+          OTEL_EXPORTER_OTLP_ENDPOINT: https://api.eu1.honeycomb.io
+          OTEL_EXPORTER_OTLP_HEADERS: x-honeycomb-team=${{ secrets.HONEYCOMB_API_KEY }}
+          OTEL_SERVICE_NAME: software-factory
+          OTEL_RESOURCE_ATTRIBUTES: build.commit_sha=${{ steps.gather.outputs.commit_sha }},work_tracker.issue_id=${{ inputs.issue }},factory.run_id=${{ steps.ids.outputs.run_id }},factory.agent=${{ inputs.agent }},deploy.environment=ci
+        run: |
+          if [ "$(jq -r '.scorers.enabled // false' factory.config.json)" != "true" ]; then
+            echo "scorers disabled in factory.config.json; skipping"
+            exit 0
+          fi
+          if [ ! -d out/phases ] && [ ! -f out/result.json ]; then
+            echo "no harness output to score; skipping"
+            exit 0
+          fi
+          uv run --frozen python -m factory.scorers grade --out out/ --inputs inputs/ --all-phases
+
       - name: Upload artifacts
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

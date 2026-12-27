@@ -36,11 +36,11 @@ for phase in "${phase_list[@]}"; do
   PAID_ALLOWANCE_USD="$(jq -n --arg a "$run_allowance" --arg s "$paid_spent" \
     '[(($a | tonumber? // 0) - ($s | tonumber)), 0] | max')"
   export PAID_ALLOWANCE_USD
-  rm -f out/proposal.json out/result.json
+  rm -f out/proposal.json out/result.json out/transcript.json out/diff.patch
   prc=0
   uv run --frozen python -m factory.run --agent "$AGENT" --phase "$phase" --inputs inputs/ --out out/ ${dry[@]+"${dry[@]}"} || prc=$?
   mkdir -p "out/phases/$phase"
-  for f in proposal.json result.json research.md plan.md; do
+  for f in proposal.json result.json research.md plan.md transcript.json diff.patch; do
     if [ -f "out/$f" ]; then cp "out/$f" "out/phases/$phase/$f"; fi
   done
   if [ -f "out/phases/$phase/result.json" ]; then

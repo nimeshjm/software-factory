@@ -1,0 +1,19 @@
+schema_version: 1
+name: synthetic
+target_repo: synthetic/math-utils
+repo_path: repo.bundle
+budget_cap_usd: 0.0
+scorers:
+  - test-quality
+  - plan-adherence
+  - run-efficiency
+configurations:
+  baseline:
+    fake_model: true
+    fake_script: scripts/implement_ok.json
+  candidate:
+    fake_model: true
+    fake_script: scripts/implement_ok.json
+    context:
+      trim_old_results:
+        batch_size: 6

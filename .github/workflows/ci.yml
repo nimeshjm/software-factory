@@ -15,6 +15,14 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
       - run: uv run pytest -q
+      - name: validate scorers
+        run: uv run python -m factory.scorers validate
+      - name: validate honeycomb board (dry-run)
+        run: scripts/honeycomb-board.sh --dry-run
+      - name: validate synthetic benchmarks
+        run: uv run python -m factory.benchmarks validate --suite benchmarks/synthetic
+      - name: replay synthetic benchmarks (offline)
+        run: uv run python -m factory.benchmarks run --suite benchmarks/synthetic --fake-model --out "$RUNNER_TEMP/bench-out"
 
   profiles:
     runs-on: ubuntu-latest

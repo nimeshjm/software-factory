@@ -34,6 +34,12 @@
     "daily_model_calls": 400,
     "max_open_factory_prs": 3
   },
+  "scorers": {
+    "enabled": false,
+    "dir": "scorers",
+    "default_model": "cheap",
+    "budget_cap_usd": 0.0
+  },
   "models": {
     "cheap": {
       "model_id": "gemini-3.5-flash-lite",

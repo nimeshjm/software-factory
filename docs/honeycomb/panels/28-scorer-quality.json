@@ -1,0 +1,46 @@
+{
+  "dataset": "software-factory",
+  "name": "Scorer quality",
+  "description": "Shows: Post-run rubric scores, pass rate, and evaluation counts over 30 days from factory.score span events, by scorer, agent, and phase.\nWhy it matters: Tracks engineering quality (test rigor, plan adherence, efficiency) alongside mechanical run outcomes so silent regressions like deleted tests surface quickly.",
+  "query": {
+    "calculations": [
+      {
+        "op": "AVG",
+        "column": "factory.scorer.score"
+      },
+      {
+        "op": "AVG",
+        "column": "score_passed"
+      },
+      {
+        "op": "COUNT"
+      }
+    ],
+    "filters": [
+      {
+        "column": "name",
+        "op": "=",
+        "value": "factory.score"
+      }
+    ],
+    "breakdowns": [
+      "factory.scorer.slug",
+      "factory.agent",
+      "factory.phase"
+    ],
+    "time_range": 2592000,
+    "orders": [
+      {
+        "op": "COUNT",
+        "order": "descending"
+      }
+    ]
+  },
+  "query_style": "table",
+  "position": {
+    "x_coordinate": 0,
+    "y_coordinate": 58,
+    "width": 12,
+    "height": 4
+  }
+}

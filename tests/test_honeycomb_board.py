@@ -18,14 +18,14 @@ OPS_QUERY_PANELS = [p for p in OPS_PANELS if json.loads(p.read_text()).get("type
 PROMPTS_QUERY_PANELS = [p for p in PROMPTS_PANELS if json.loads(p.read_text()).get("type", "query") == "query"]
 ALL_QUERY_PANELS = OPS_QUERY_PANELS + PROMPTS_QUERY_PANELS
 
-OPS_HARNESS_PANELS = ("11", "22", "23", "24", "26", "27")
+OPS_HARNESS_PANELS = ("11", "22", "23", "24", "26", "27", "28")
 OPS_PANEL_NAMES = [
     "00-header", "01-sec-health", "02-success-rate", "03-retry-loops", "04-run-outcomes",
     "05-failure-modes", "06-where-runs-die", "07-sec-budget", "08-quota-burn", "09-paid-spend",
     "10-run-time", "11-llm-latency", "12-model-calls-vs-cap", "13-sec-delivery", "14-pr-acceptance",
     "15-pr-outcomes", "16-prs-opened", "17-merges-per-day", "18-review-verdicts", "19-tick-skips",
     "20-dispatches-webhooks", "21-sec-models", "22-model-reliability", "23-model-switches",
-    "24-model-retries", "25-throttles", "26-guard-activity", "27-tool-span-errors", "28-runbook",
+    "24-model-retries", "25-throttles", "26-guard-activity", "27-tool-span-errors", "28-scorer-quality", "29-runbook",
 ]
 PROMPTS_PANEL_NAMES = [
     "00-header", "01-tokens", "02-cached-input", "03-prompt-size", "04-prompt-makeup",
@@ -78,7 +78,7 @@ def test_dry_run_sequence_without_key():
             expected += [("POST", f"/1/queries/{ds}"), ("POST", f"/1/query_annotations/{ds}")]
         expected += [("PUT", f"/1/boards/{bid}")] if bid else [("POST", "/1/boards")]
     expected += [("GET", f"/1/query_annotations/{ds}") for ds in sorted(set(datasets))]
-    assert len(cols) == 15 and len(OPS_QUERY_PANELS) == 23 and len(PROMPTS_QUERY_PANELS) == 10
+    assert len(cols) == 16 and len(OPS_QUERY_PANELS) == 24 and len(PROMPTS_QUERY_PANELS) == 10
     assert [(m, p) for m, p, _ in reqs] == expected
     assert not [1 for _, p, _ in reqs if "/1/triggers/" in p]
     boards = [b for m, p, b in reqs if p.startswith("/1/boards") and m in ("PUT", "POST")]
@@ -124,6 +124,7 @@ def test_board_json_and_derived_columns_shape():
     }
     assert {a for ds, a in by_key if ds == "software-factory"} == {
         "model_d", "agent_d", "dry_run", "is_chat", "is_retry", "is_tool_call", "cache_hit_ratio", "task_section_d",
+        "score_passed",
     }
     assert "$factory.agent" not in by_key[("factory", "agent_d")]["expression"]
     assert "$factory.agent" in by_key[("software-factory", "agent_d")]["expression"]
@@ -296,6 +297,8 @@ HARNESS_COLS = [
     "factory.tool.target", "factory.tool.status", "factory.tool.result_tokens", "factory.run_id",
     "factory.prompt.request", "factory.prompt.total_tokens", "factory.prompt.history_tokens",
     "factory.task.part", "factory.task.section", "factory.task.section_tokens", "exception.type",
+    "factory.scorer.slug", "factory.scorer.label", "factory.scorer.score", "factory.scorer.passed",
+    "factory.scorer.deterministic_flags",
 ] + [f"factory.prompt.{p}_tokens" for p in ("system", "tools", "task", "tool_results", "assistant_text", "tool_args", "edit_args")]
 WRITES = ("POST", "PUT", "DELETE")
 
@@ -410,7 +413,7 @@ def test_identical_derived_column_is_not_written(tmp_path):
     r, calls = s.run()
     assert r.returncode == 0, r.stderr
     first = _derived_posts(calls)
-    assert len(first) == 15
+    assert len(first) == 16
     r, calls = s.run()
     assert r.returncode == 0, r.stderr
     assert not [c for c in calls if c[1].startswith("/1/derived_columns/") and c[0] in WRITES]

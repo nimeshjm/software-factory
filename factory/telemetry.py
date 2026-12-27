@@ -47,3 +47,41 @@ def flush() -> None:
     except Exception:  # noqa: BLE001
         pass
     _telemetry = None
+
+
+def emit_score_event(
+    *,
+    run_id: str,
+    agent: str,
+    phase: str,
+    slug: str,
+    label: str,
+    score: float,
+    passed: bool,
+    deterministic_flags: list[str],
+) -> bool:
+    """Emit a `factory.score` OTel span event on a `factory.scorer` span. Returns False on failure."""
+    try:
+        from opentelemetry import trace
+
+        tracer = trace.get_tracer("factory.scorers")
+        with tracer.start_as_current_span("factory.scorer") as span:
+            span.set_attribute("factory.run_id", run_id)
+            span.set_attribute("factory.agent", agent)
+            span.set_attribute("factory.phase", phase)
+            span.add_event(
+                "factory.score",
+                attributes={
+                    "factory.run_id": run_id,
+                    "factory.agent": agent,
+                    "factory.phase": phase,
+                    "factory.scorer.slug": slug,
+                    "factory.scorer.label": label,
+                    "factory.scorer.score": float(score),
+                    "factory.scorer.passed": bool(passed),
+                    "factory.scorer.deterministic_flags": ",".join(deterministic_flags),
+                },
+            )
+        return True
+    except Exception:  # noqa: BLE001
+        return False

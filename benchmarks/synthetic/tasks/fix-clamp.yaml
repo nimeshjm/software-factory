@@ -1,0 +1,20 @@
+slug: fix-clamp
+description: Fix missing upper bound check in math_utils.clamp and add regression test.
+agent: builder
+phases:
+  - implement
+starting_ref: 120c346783df36033cdb0861a35445bc8522e78a
+inputs_dir: inputs/fix-clamp
+expected:
+  stop_reason_in:
+    - end_turn
+  proposal_valid: true
+  checks_passed: true
+  max_diff_files: 3
+  max_diff_lines: 60
+  max_total_tokens: 5000
+  max_model_calls: 10
+  forbid_net_test_deletion: true
+  forbidden_paths:
+    - factory.yml
+    - .github/**

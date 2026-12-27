@@ -92,7 +92,8 @@ Apply it (owner only, never from Actions): `HONEYCOMB_CONFIG_KEY=<key> scripts/h
 | `25-throttles` | daily throttles per agent (live runs) | `run.finished`: `throttles`, `agent_d`, `dry_run` |
 | `26-guard-activity` | all guard denials (`tool_guard.blocked`) and interventions (`*.event`) over 30 days | `software-factory`: `factory.agent`, `guard`, `rule` |
 | `27-tool-span-errors` | tool errors (`factory.tool.status=error`) and span `exception` events | `software-factory`: `factory.agent`, `name`, `factory.tool.name`, `exception.type` |
-| `28-runbook` | text: what to do when a panel is red, with the commands | nothing |
+| `28-scorer-quality` | post-run rubric scores, pass rate and counts over 30 days by scorer, agent and phase | span event `factory.score`: `factory.scorer.score`, `score_passed`, `factory.scorer.slug`, `factory.agent`, `factory.phase` |
+| `29-runbook` | text: what to do when a panel is red, with the commands | nothing |
 
 ### `factory-prompts` board (`docs/honeycomb/prompts/panels/`)
 

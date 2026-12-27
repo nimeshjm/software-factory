@@ -25,6 +25,17 @@ def _is_deleted(f: dict[str, Any]) -> bool:
     return status in DELETED_STATUSES
 
 
+def diff_stats(files: list[dict[str, Any]]) -> tuple[int, int]:
+    """Return (non_deleted_file_count, non_deleted_non_lockfile_line_count)."""
+    non_deleted = [f for f in files if not _is_deleted(f)]
+    lines = sum(
+        int(f.get("additions", 0)) + int(f.get("deletions", 0))
+        for f in non_deleted
+        if f["path"].rsplit("/", 1)[-1] not in LOCKFILES
+    )
+    return len(non_deleted), lines
+
+
 @dataclass
 class MergeDecision:
     merge: bool
@@ -87,13 +98,11 @@ def merge_policy(pr: dict[str, Any], factory_cfg: dict[str, Any], plan_files: li
             if extra:
                 blockers.append(f"files outside plan: {', '.join(extra[:5])}")
 
-    non_deleted = [f for f in files if not _is_deleted(f)]
-    lines = sum(int(f.get("additions", 0)) + int(f.get("deletions", 0)) for f in non_deleted
-                if f["path"].rsplit("/", 1)[-1] not in LOCKFILES)
+    file_count, lines = diff_stats(files)
     if lines > max_lines:
         blockers.append(f"diff too large: {lines} lines > {max_lines} (lockfiles and deleted files excluded)")
-    if len(non_deleted) > max_files:
-        blockers.append(f"too many files: {len(non_deleted)} > {max_files} (deleted files excluded)")
+    if file_count > max_files:
+        blockers.append(f"too many files: {file_count} > {max_files} (deleted files excluded)")
 
     deps = _bumped_deps(pr) if is_dependabot else []
     # Dependency-only Dependabot bumps are dark only when the profile sets dark_dependency_bumps (see classify_autonomy).

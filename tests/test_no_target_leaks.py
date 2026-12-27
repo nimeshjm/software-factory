@@ -32,3 +32,17 @@ def test_agents_have_no_target_leaks():
         pytest.skip("agents/ missing")
     hits = _scan(d)
     assert not hits, "\n" + "\n".join(hits)
+
+
+def test_scorers_have_no_target_leaks():
+    d = ROOT / "scorers"
+    assert d.is_dir(), "scorers/ missing"
+    hits = _scan(d)
+    assert not hits, "\n" + "\n".join(hits)
+
+
+def test_synthetic_benchmarks_have_no_target_leaks():
+    d = ROOT / "benchmarks" / "synthetic"
+    assert d.is_dir(), "benchmarks/synthetic/ missing"
+    hits = _scan(d)
+    assert not hits, "\n" + "\n".join(hits)
