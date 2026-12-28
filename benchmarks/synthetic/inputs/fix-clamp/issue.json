@@ -1,0 +1,10 @@
+{
+  "number": 1,
+  "title": "clamp does not enforce upper bound",
+  "body": "math_utils.clamp(15, 0, 10) returns 15 instead of 10. Clamp to high and add a unit test.",
+  "state": "OPEN",
+  "author": {"login": "tester"},
+  "authorAssociation": "OWNER",
+  "labels": ["enhancement", "size:S", "factory:accepted"],
+  "comments": []
+}

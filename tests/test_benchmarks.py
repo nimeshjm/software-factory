@@ -351,3 +351,36 @@ def test_missing_fake_script_fails_loudly(tmp_path):
     suite, tasks = load_suite(SYNTH_SUITE)
     with pytest.raises(FileNotFoundError, match="fake_script not found"):
         _resolve_fake_script(tmp_path, BenchmarkConfig(fake_model=True, fake_script="missing.json"), tasks[0])
+
+
+def test_benchmark_inputs_not_gitignored():
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+
+    _, tasks = load_suite(SYNTH_SUITE)
+    bench_paths: list[str] = []
+    for task in tasks:
+        inputs_root = SYNTH_SUITE / task.inputs_dir
+        files = sorted(p for p in inputs_root.rglob("*") if p.is_file())
+        assert files, f"no fixture files found under {inputs_root}"
+        bench_paths.extend(str(p.relative_to(ROOT)) for p in files)
+    bench_paths.append("examples/sample/benchmarks/inputs/t1/issue.json")
+
+    bench_check = subprocess.run(
+        ["git", "check-ignore", "--no-index", *bench_paths],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert bench_check.returncode == 1, bench_check.stdout or bench_check.stderr
+    assert bench_check.stdout.strip() == ""
+
+    runtime_paths = ["inputs/issue.json", "work/file.txt", "out/result.json"]
+    runtime_check = subprocess.run(
+        ["git", "check-ignore", "--no-index", *runtime_paths],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert runtime_check.returncode == 0, runtime_check.stderr
+    assert set(runtime_check.stdout.splitlines()) == set(runtime_paths)

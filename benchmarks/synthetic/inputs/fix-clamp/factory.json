@@ -1,0 +1,8 @@
+{
+  "dark_paths": ["docs/**"],
+  "toolchain": {
+    "checks": [
+      {"name": "test", "run": "python3 -m unittest discover -s tests"}
+    ]
+  }
+}

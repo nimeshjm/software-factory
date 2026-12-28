@@ -3,7 +3,7 @@ description: Fix missing upper bound check in math_utils.clamp and add regressio
 agent: builder
 phases:
   - implement
-starting_ref: 120c346783df36033cdb0861a35445bc8522e78a
+starting_ref: e43a3ba4278b7eeea16c0116e37e9428bf6cb177
 inputs_dir: inputs/fix-clamp
 expected:
   stop_reason_in:
