@@ -72,11 +72,12 @@ def _read_key(tool_input: dict[str, Any]) -> tuple[str, int, int, Path] | None:
 
 
 class ReadDedupeGuard(HookProvider):
-    """Replace redundant unchanged `read_file` calls with a short success stub."""
+    """Replace redundant unchanged `read_file` and `load_skill` calls with a short success stub."""
 
     def __init__(self, log: GuardLog) -> None:
         self.log = log
         self._seen: dict[tuple[str, int, int], tuple[str, str]] = {}
+        self._seen_skills: dict[str, str] = {}
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
         registry.add_callback(BeforeToolCallEvent, self.before_tool)
@@ -84,7 +85,32 @@ class ReadDedupeGuard(HookProvider):
 
     def before_tool(self, event: BeforeToolCallEvent) -> None:
         try:
-            if event.cancel_tool or event.tool_use.get("name") != "read_file":
+            if event.cancel_tool:
+                return
+            tool_name = event.tool_use.get("name")
+            if tool_name == "load_skill":
+                inp = event.tool_use.get("input") or {}
+                skill_name = inp.get("name") if isinstance(inp, dict) else None
+                if not isinstance(skill_name, str) or not skill_name or skill_name not in self._seen_skills:
+                    return
+                prev_id = self._seen_skills[skill_name]
+                messages = getattr(event.agent, "messages", None) or []
+                if _is_untrimmed_in_messages(messages, prev_id):
+                    msg = (
+                        f"[read_dedupe] skill {skill_name!r} is already in context above; "
+                        "use the existing playbook instead of re-loading."
+                    )
+
+                    @tool(name="load_skill")
+                    def _skill_dedupe_stub(name: str) -> str:
+                        return msg
+
+                    event.selected_tool = _skill_dedupe_stub
+                    self.log.record("read_dedupe", "duplicate_read", f"skill:{skill_name}")
+                    return
+                self._seen_skills.pop(skill_name, None)
+                return
+            if tool_name != "read_file":
                 return
             parsed = _read_key(event.tool_use.get("input") or {})
             if parsed is None:
@@ -128,6 +154,19 @@ class ReadDedupeGuard(HookProvider):
                         return
                     for k in [k for k in self._seen if k[0] == r]:
                         self._seen.pop(k, None)
+                return
+            if name == "load_skill":
+                if not isinstance(event.result, dict) or event.result.get("status") != "success":
+                    return
+                text = _result_text(event.result)
+                if text.startswith("error:") or text.startswith("[read_dedupe]"):
+                    return
+                tool_use_id = event.tool_use.get("toolUseId") or ""
+                if not tool_use_id:
+                    return
+                skill_name = tool_input.get("name") if isinstance(tool_input, dict) else None
+                if isinstance(skill_name, str) and skill_name:
+                    self._seen_skills[skill_name] = tool_use_id
                 return
             if name == "read_file":
                 if not isinstance(event.result, dict) or event.result.get("status") != "success":

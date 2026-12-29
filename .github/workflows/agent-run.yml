@@ -258,6 +258,23 @@ jobs:
           HONEYCOMB_QUERY_KEY: ${{ secrets.HONEYCOMB_QUERY_KEY }}
         run: scripts/honeycomb-query.sh
 
+      - name: Gather inputs (webhook)
+        if: ${{ inputs.agent == 'incident-responder' && vars.FACTORY_URL != '' }}
+        env:
+          FACTORY_URL: ${{ vars.FACTORY_URL }}
+          FACTORY_TOKEN: ${{ secrets.FACTORY_TOKEN }}
+          RUN_ID: ${{ steps.ids.outputs.run_id }}
+          AGENT: ${{ inputs.agent }}
+          TRIGGER: ${{ github.event_name }}
+        run: scripts/gather-inputs.sh webhook
+
+      - name: Setup network sandbox
+        run: |
+          NS="factory-sandbox-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo ip netns add "$NS"
+          sudo ip -n "$NS" link set lo up
+          echo "FACTORY_NETNS=$NS" >> "$GITHUB_ENV"
+
       - name: Run harness
         id: harness
         env:
@@ -266,6 +283,8 @@ jobs:
           GEMINI_FREE_API_KEY: ${{ secrets.GEMINI_FREE_API_KEY }}
           WORKSPACE: ${{ github.workspace }}/work
           FACTORY_RUN_ID: ${{ steps.ids.outputs.run_id }}
+          FACTORY_REQUIRE_NET_SANDBOX: "1"
+          FACTORY_NETNS: ${{ env.FACTORY_NETNS }}
           OTEL_EXPORTER_OTLP_ENDPOINT: https://api.eu1.honeycomb.io
           OTEL_EXPORTER_OTLP_HEADERS: x-honeycomb-team=${{ secrets.HONEYCOMB_API_KEY }}
           OTEL_SERVICE_NAME: software-factory
@@ -278,6 +297,10 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           HEAD_SHA: ${{ inputs.agent == 'reviewer' && steps.gather.outputs.commit_sha || '' }}
         run: scripts/run-phases.sh
+
+      - name: Cleanup network sandbox
+        if: ${{ always() && env.FACTORY_NETNS != '' }}
+        run: sudo ip netns delete "$FACTORY_NETNS" 2>/dev/null || true
 
       - name: Print proposal (dry run)
         if: ${{ !cancelled() && inputs.dry_run == 'true' }}

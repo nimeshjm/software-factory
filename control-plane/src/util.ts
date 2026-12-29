@@ -1,8 +1,40 @@
+import type { Env } from "./types";
+
 const enc = new TextEncoder();
 
 export function toHex(buf: ArrayBuffer | Uint8Array): string {
   const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+
+const RESERVED_ENV_KEYS = new Set([
+  "DB",
+  "TARGET_REPO",
+  "FACTORY_REPO",
+  "TARGET_DEFAULT_BRANCH",
+  "DEPLOY_WORKFLOW_NAME",
+  "FACTORY_REF",
+  "DAILY_MODEL_CALLS",
+  "MAX_OPEN_FACTORY_PRS",
+  "DAILY_PAID_CAP_USD",
+  "RUN_PAID_CAP_USD",
+  "HONEYCOMB_DATASET",
+  "FACTORY_TOKEN",
+  "FACTORY_APP_ID",
+  "FACTORY_APP_PRIVATE_KEY",
+  "GITHUB_WEBHOOK_SECRET",
+  "HONEYCOMB_API_KEY",
+  "ALERT_WEBHOOK_URL",
+]);
+
+export function readEnvSecret(env: Env, key: string): string | undefined {
+  if (RESERVED_ENV_KEYS.has(key)) return undefined;
+  const val = (env as unknown as Record<string, unknown>)[key];
+  return typeof val === "string" && val.length > 0 ? val : undefined;
 }
 
 /** Constant-time string comparison (digests both sides so length does not leak). */

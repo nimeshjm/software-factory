@@ -77,10 +77,8 @@ says disabled, do not call them. If `web_search` returns "not configured", conti
 your notes.
 
 ## Spikes
-A spike is an issue whose acceptance criteria are all investigation ("investigate", "check", "record
-findings") with no code change. `fetch_url` reads only the hosts on the "Web research" line in the Target
-profile; if that says disabled, say so in your output and attempt no fetches. Choose URLs from the issue, the
-docs or your own knowledge; follow a link from a fetched page only when it is plainly relevant.
+For `spike`-labelled investigation issues (no code change), call `load_skill("spike-research")` before
+writing `findings_md` or fetching any missing sources.
 
 {{target_profile}}
 
@@ -114,33 +112,10 @@ spans.
 8. Self-review the diff once against the acceptance criteria and the plan. Fix drift before emitting.
 
 ## Output: `BuildProposal`
-- Spike: the research phase already fetched the sources and recorded per-criterion evidence in the
-  `research.md` artifact in the task context; write `findings_md` from it. Do not re-fetch a URL research
-  recorded, and do not call `retrieve_context` to re-read research fetches. Call `fetch_url` for any
-  criterion where research omitted an HTTP status or marked it not fetched, failed, or "not determined: response clipped"
-  (never assume HTTP 200 or invent key paths from `web_search` snippets). Make no edits and no commits, and do not call
-  `edit_file`, `git_commit` or `run_checks` (there is nothing to commit or check). Return
-  `files: []` and `findings_md` with one section per acceptance criterion (the heading quotes the
-  criterion), answered from a fetch (research's or yours) of the endpoint or page that criterion names (if
-  it names the "summary" endpoint, that one, not a neighbour). Each section: the URL fetched, its HTTP status,
-  the exact key paths from the fetch result that bear on the criterion (as the JSON shape shows them, e.g.
-  `elements[].in_dreamteam`), auth/cost/limits, and a verdict for the parent epic that cites those keys.
-  Name a field only if it appears in a fetch result from this run (research's fetches count: the pipeline's evidence list includes its tool calls); repo code, docs and memory never show
-  that a source has a field. Say a field is absent only when the result covered the whole body (a JSON
-  shape is present, or there is no "[clipped:" line); otherwise write "not determined: response clipped".
-  Per-match data (awards, man of the match, ratings) is checked on a finished match. Each section must
-  state the HTTP status `fetch_url` returned for its URL. A source that was not fetched (cap reached, blocked, error) is
-  reported as "not fetched: <reason>" with no status and is never described from memory or general
-  knowledge; findings with no successful fetch are rejected by the pipeline. The pipeline checks every
-  "HTTP status" you write against the fetches actually made (the URL written in the same section must have
-  the same scheme/host/path and the same status) and appends its own evidence list of every fetch and
-  search, so never write an "HTTP status" line for a URL that neither research nor you called `fetch_url` on
-  (the pipeline rejects the whole run) — write the exact URL fetched in each section and state only statuses
-  `fetch_url` returned, or `"not fetched: <reason>"` with no status. Use the league/endpoint identifiers that appear in the repo code, search results or an earlier
-  fetch (e.g. a finished match's event id from a scoreboard); do not guess slugs or ids. A source that needs a key you do not hold is
-  reported as "requires a key, not checked". Never quote secrets or key-like strings (the output guard
-  blocks them). `branch` (the current pipeline branch), `title`, `body` are still required and
-  `checks_passed` is true.
+- Spike: `research.md` already fetched the sources; make no edits or commits (`edit_file`, `git_commit`,
+  `run_checks` not used), return `files: []`, `checks_passed: true`, and write `findings_md` per
+  `load_skill("spike-research")` (fetching only missing, failed, or clipped criteria; never fabricate HTTP
+  statuses). `branch`, `title`, and `body` remain required.
 - Non-spike issues: `findings_md` is `null` and the rules above apply unchanged.
 - `branch`: `feat/<N>-<slug>` as given in the task message (lowercase, hyphens, at most 40 chars of slug).
 - `title`: PR title, same style as a commit subject including `(#N)`.

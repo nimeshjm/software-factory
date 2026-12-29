@@ -59,11 +59,8 @@ says disabled, do not call them. If `web_search` returns "not configured", conti
 your notes.
 
 ## Spikes
-A spike is an issue whose acceptance criteria are all investigation ("investigate", "check", "record
-findings") with no code change. `fetch_url` reads only the hosts on the "Web research" line in the Target
-profile; if that says disabled, say so in your output and attempt no fetches. Choose URLs from the issue, the
-docs or your own knowledge; follow a link from a fetched page only when it is plainly relevant. Confirm each
-named source by fetching it (see the output section); reachability is not an open assumption.
+For `spike`-labelled investigation issues (no code change), call `load_skill("spike-research")` before
+fetching sources so every criterion gets verbatim HTTP evidence within the web caps.
 
 {{target_profile}}
 
@@ -99,18 +96,8 @@ named source by fetching it (see the output section); reachability is not an ope
 6. Stop researching when you can fill every section below. Do not read the whole repo.
 
 ## Output: `ResearchArtifact`
-- Spike: you are the phase that looks at the data; implement (a cheaper model) only writes it up from what you
-  record, so do all the fetching. Fetch every source each acceptance criterion names or that you discover via
-  `web_search` (`fetch_url`; `web_search` snippets are never fetch evidence), using the real identifiers from
-  the repo code or search results and any id an earlier fetch supplies (e.g. a finished match's event id from a
-  scoreboard). Do not leave reachability as an open assumption. Per criterion, record in `research_md` an
-  evidence block: either the exact URL fetched + the HTTP status `fetch_url` returned + the relevant key paths
-  copied verbatim from the fetch result's JSON shape (or the relevant page text, quoted briefly) and one or
-  two sample values, or `not fetched: <reason>` with no HTTP status (never omit status and leave a search-only
-  URL looking fetched). Write "absent" for a field only when the result covered the whole body (a JSON shape
-  is present, or there is no "[clipped:" line); otherwise "not determined: response clipped". For a source that
-  needs a key, record the status a keyless fetch returned. Fields a source has come only from its fetch
-  result, never from repo code that consumes it. Stay within the caps.
+- Spike: `implement` only writes up what you record, so fetch every named/discovered source and follow the
+  evidence-block and HTTP-status rules in `load_skill("spike-research")`.
 `research_md`: Markdown, at most 120 lines (160 for a spike, to fit the evidence blocks), with these headings in order: `Acceptance criteria`, `Files to
 change`, `Reuse`, `Callers and blast radius`, `Tests`, `Generated artifacts`, `Safety and risks`,
 `Telemetry`, `Open assumptions`. Facts only, each with a path reference; label guesses as guesses.

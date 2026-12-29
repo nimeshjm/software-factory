@@ -1,5 +1,6 @@
 import { agentSpec, AGENT_SPECS, dailyPaidCap, dailyQuota, maxOpenFactoryPrs, runPaidCap } from "./config";
 import { dispatchRun } from "./dispatch";
+import { pruneExpiredWebhookPayloads } from "./generic-webhooks";
 import { closeEpicIfOpen, listIssues, listOpenPRs } from "./github";
 import { sendAlert } from "./alert";
 import { sendEvent } from "./honeycomb";
@@ -88,6 +89,7 @@ export async function runTick(env: Env, ctx: ExecutionContext, now: Date = new D
       results.push(outcome);
       void sendEvent(env, { name: "tick.decision", ...outcome }, ctx);
     }
+    await pruneExpiredWebhookPayloads(env, now);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     results.push({ kind: "error", error: msg });

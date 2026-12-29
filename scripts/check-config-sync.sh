@@ -8,6 +8,7 @@
 #     map[agent] >= timeout_minutes + 5 (headroom for checkout, install and apply steps), and the map has
 #     exactly the agents in the config. The map is a ceiling, not an equality, because the verifier also waits
 #     for a deploy (up to 10 minutes) outside the model budget.
+#  4. control-plane/src/webhook-registry.generated.ts matches webhooks/*.yaml via scripts/sync-webhooks.py --check.
 # Exit 1 with a readable list of mismatches.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -83,6 +84,11 @@ else
   done <<<"$expected"
   extra="$(jq -r --argjson cfg "$(jq -c '.agents | keys' "$CONFIG")" 'keys - $cfg | .[]' <<<"$map")"
   if [ -n "$extra" ]; then bad "agent-run.yml timeout map has agents not in config: $extra"; fi
+fi
+
+# --- 4. webhook registry sync
+if ! python3 "$ROOT/scripts/sync-webhooks.py" --check; then
+  bad "webhook-registry.generated.ts out of sync with webhooks/*.yaml"
 fi
 
 if [ "$fail" -ne 0 ]; then echo "config sync check FAILED" >&2; exit 1; fi

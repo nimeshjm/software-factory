@@ -89,6 +89,8 @@ def _security_triage(inputs: Path) -> SecurityProposal | None:
 
 
 def _incident_responder(inputs: Path) -> IncidentProposal | None:
+    if (inputs / "webhook.json").exists():
+        return None
     hc = _load_dict(inputs / "honeycomb.json")
     if hc is None or hc.get("error"):
         return None

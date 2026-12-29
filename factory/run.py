@@ -25,11 +25,15 @@ from .policy.plan_gate import INVALID_SPLIT, MAX_SPLIT_DEPTH, OVERSIZE_PLAN, par
 from .policy.short_circuit import short_circuit_proposal
 from .policy.triage_gate import allowed_labels_from_config, find_triage_refinement_targets
 from .tools.context import set_context_dir
+from .tools.net_sandbox import merge_network_policy, reset_sandbox_state, set_guard_log, set_network_policy
 from .tools.profile import set_profile
+from .tools.skills import set_skills
 from .tools.workspace import workspace_root
 from .prompts import build_task_message, load_system_prompt, split_context
 from .schemas import GuardEvent, RunResult, ToolCall, proposal_model_for
 from .schemas.models import ModelSwitch
+from .schemas.target_profile import NetworkPolicy
+from .skills import discover_skills
 
 FINALIZE_PROMPT = (
     "Your budget for this phase is spent. If you have uncommitted changes and the git_commit tool is available, "
@@ -193,13 +197,16 @@ def _no_changes_error(log: GuardLog) -> str:
     return "implement proposed no file changes and no findings" + "".join(f"; blocked: {d}" for d in details[:2])
 
 
-def tools_for_run(agent: str, phase: str, spec_tools: list[str], labels: set[str], has_extra_context: bool) -> list[str]:
-    """Effective tool list for this run: drop web tools in implement/revise (except builder spike implement) and add read_context if needed."""
+def tools_for_run(agent: str, phase: str, spec_tools: list[str], labels: set[str], has_extra_context: bool,
+                  has_skills: bool = False) -> list[str]:
+    """Effective tool list for this run: drop web tools in implement/revise (except builder spike implement) and add read_context/load_skill if needed."""
     tools = list(spec_tools)
     if phase in ("implement", "revise") and not (agent == "builder" and phase == "implement" and "spike" in labels):
         tools = [t for t in tools if t not in WEB_TOOLS]
     if has_extra_context and "read_context" not in tools:
         tools.append("read_context")  # some context files are listed, not inlined: let the agent read them
+    if has_skills and "load_skill" not in tools:
+        tools.append("load_skill")
     return tools
 
 
@@ -370,7 +377,21 @@ def run(args: argparse.Namespace) -> int:
             return 1
         set_profile(profile)
         set_context_dir(inputs / "context")
+        factory_net_policy = NetworkPolicy.model_validate(cfg.get("network_policy") or {})
+        effective_net_policy = merge_network_policy(factory_net_policy, profile.network_policy)
+        set_network_policy(effective_net_policy)
+        set_guard_log(log)
         labels = set(issue_labels(inputs))
+        factory_root = Path(os.environ.get("FACTORY_ROOT") or ROOT)
+        skills = discover_skills(
+            args.agent,
+            args.phase,
+            labels,
+            factory_root=factory_root,
+            inputs_dir=inputs,
+            max_target_chars=profile.skills.max_skills_chars,
+        )
+        set_skills(skills)
         spec = apply_spike_model(cfg, resolve_run_spec(cfg, args.agent, args.phase), sorted(labels))
         model_cls = proposal_model_for(args.agent, args.phase)
         sc = short_circuit_proposal(args.agent, args.phase, inputs)
@@ -418,7 +439,8 @@ def run(args: argparse.Namespace) -> int:
             trace_attrs["work_tracker.issue_id"] = str(run_json["issue_number"])
         inline_ctx = inline_context_for(spec.context, args.phase)
         tool_names = tools_for_run(args.agent, args.phase, spec.tools, labels,
-                                   bool(split_context(inputs, profile, inline_ctx)[1]))
+                                   bool(split_context(inputs, profile, inline_ctx)[1]),
+                                   has_skills=bool(skills))
         deadline_monotonic = started + max(0.0, spec.timeout_seconds - min(15.0, spec.timeout_seconds * 0.05))
         model = _build_model(spec, args.fake_model, cfg, deadline_monotonic=deadline_monotonic)
         model_ids_used = getattr(model, "model_ids_used", None)
@@ -430,7 +452,7 @@ def run(args: argparse.Namespace) -> int:
         agent = Agent(
             name=telemetry.agent_name(args.agent, args.phase),
             model=model,
-            system_prompt=load_system_prompt(args.agent, args.phase, Path(os.environ.get("FACTORY_ROOT") or ROOT), profile),
+            system_prompt=load_system_prompt(args.agent, args.phase, factory_root, profile),
             tools=build_tools(tool_names),
             hooks=hooks,
             callback_handler=None,
@@ -446,6 +468,7 @@ def run(args: argparse.Namespace) -> int:
             profile,
             context_globs=inline_ctx,
             workspace=workspace_root() if os.environ.get("WORKSPACE") else None,
+            skills=skills,
         )
         res = _invoke_with_max_tokens_recovery(agent, task, spec.limits, model_cls, quota, latency, budget, log)
         if (not (edit_guard is not None and edit_guard.hard_stopped)
@@ -613,6 +636,8 @@ def run(args: argparse.Namespace) -> int:
             pass
         _write(out, "result.json", result.model_dump_json(indent=2))
         telemetry.flush()
+        set_skills(None)
+        reset_sandbox_state()
     return 0 if result.success else 1
 
 

@@ -17,6 +17,10 @@ jobs:
       - run: uv run pytest -q
       - name: validate scorers
         run: uv run python -m factory.scorers validate
+      - name: validate skills
+        run: uv run python -m factory.skills validate
+      - name: validate webhooks
+        run: uv run python -m factory.webhooks validate
       - name: validate honeycomb board (dry-run)
         run: scripts/honeycomb-board.sh --dry-run
       - name: validate synthetic benchmarks
@@ -77,13 +81,34 @@ jobs:
           while IFS= read -r f; do
             if [ ! -s "$f" ]; then echo "::error file=$f::prompt is empty"; fail=1; continue; fi
             if ! grep -qi proposal "$f"; then echo "::error file=$f::prompt does not mention 'proposal'"; fail=1; fi
-          done < <(find agents -type f -name '*.md' | sort)
+          done < <(find agents -type f -name '*.md' ! -path 'agents/*/skills/*' | sort)
           # every agent prompt carries the rendered target profile exactly once
           while IFS= read -r f; do
             n="$(grep -o '{{target_profile}}' "$f" | wc -l)"
             if [ "$n" -ne 1 ]; then echo "::error file=$f::prompt must contain {{target_profile}} exactly once (found $n)"; fail=1; fi
-          done < <(find agents -mindepth 2 -type f -name '*.md' ! -name README.md ! -path 'agents/_shared/*' | sort)
+          done < <(find agents -mindepth 2 -type f -name '*.md' ! -name README.md ! -path 'agents/_shared/*' ! -path 'agents/*/skills/*' | sort)
           exit "$fail"
+
+  net-sandbox:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: Setup network sandbox
+        run: |
+          NS="ci-sandbox-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          sudo ip netns add "$NS"
+          sudo ip -n "$NS" link set lo up
+          echo "FACTORY_NETNS=$NS" >> "$GITHUB_ENV"
+      - name: Run net sandbox integration tests
+        env:
+          FACTORY_NETNS: ${{ env.FACTORY_NETNS }}
+          FACTORY_REQUIRE_NET_SANDBOX: "1"
+        run: uv run pytest -q tests/test_net_sandbox.py
+      - name: Cleanup network sandbox
+        if: ${{ always() && env.FACTORY_NETNS != '' }}
+        run: sudo ip netns delete "$FACTORY_NETNS" 2>/dev/null || true
 
   # Creates or updates every label in factory.config.json on the target repo on each push to main, so a
   # label a prompt starts emitting exists before the cron can apply it. Idempotent (gh label create --force).

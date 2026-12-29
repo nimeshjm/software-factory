@@ -136,6 +136,7 @@ def _check_context(args: list[str]) -> int:
         return 1
     root = Path(ns.root)
     rows: list[tuple[str, int]] = []
+    skill_rows: list[tuple[str, int]] = []
     skip = {".git", "node_modules", ".venv"}
     for f in sorted(p for p in root.rglob("*") if p.is_file()):
         rel = f.relative_to(root).as_posix()
@@ -145,13 +146,25 @@ def _check_context(args: list[str]) -> int:
         # fallback in prompts._context_files is for ordering copies that live flat under inputs/context/.
         if any(fnmatchcase(rel, g) for g in profile.context_files):
             rows.append((rel, len(f.read_text(encoding="utf-8"))))
+        if profile.skills.paths and f.name == "SKILL.md" and any(fnmatchcase(rel, g) for g in profile.skills.paths):
+            skill_rows.append((rel, len(f.read_text(encoding="utf-8"))))
     total, limit = sum(n for _, n in rows), profile.limits.max_context_chars
     ok = total <= limit
     stream = sys.stdout if ok else sys.stderr
     for rel, n in rows:
         stream.write(f"{rel} {n}\n")
     stream.write(f"total {total} {'<=' if ok else '>'} {limit}\n")
-    return 0 if ok else 1
+
+    skills_ok = True
+    if profile.skills.paths:
+        total_skills = sum(n for _, n in skill_rows)
+        skills_limit = profile.skills.max_skills_chars
+        skills_ok = total_skills <= skills_limit
+        s_stream = sys.stdout if skills_ok else sys.stderr
+        for rel, n in skill_rows:
+            s_stream.write(f"skill {rel} {n}\n")
+        s_stream.write(f"skills total {total_skills} {'<=' if skills_ok else '>'} {skills_limit}\n")
+    return 0 if (ok and skills_ok) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

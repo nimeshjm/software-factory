@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # gather-inputs.sh <mode>: writes inputs/* for the harness. Runs with the App token (GH_TOKEN).
 # Modes: json (issue/issues/pr/prs/factory/run json), phases (resolve phases, emit to GITHUB_OUTPUT),
-#        context (copy profile.context_files from the target default branch), verify (deploy.json + smoke.json),
-#        security (security.json: code scanning, Dependabot and secret scanning alerts; security-triage only).
+#        context (copy profile.context_files and optional skills from the target default branch),
+#        verify (deploy.json + smoke.json),
+#        security (security.json: code scanning, Dependabot and secret scanning alerts; security-triage only),
+#        webhook (webhook.json: generic webhook payload from control plane; incident-responder only).
 set -euo pipefail
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -136,6 +138,55 @@ mode_context() {
       case "$f" in $pat) git -C "$WORK_DIR" show "$ref:$f" >"$INPUTS_DIR/context/$(basename "$f")" ;; *) ;; esac
     done <<<"$tree"
   done < <(jq -r '.context_files[]' "$INPUTS_DIR/factory.json")
+
+  # Optional target runtime skills from the default branch: $INPUTS_DIR/skills/<slug>/SKILL.md (no basename flattening).
+  rm -rf "$INPUTS_DIR/skills"
+  local max_skills_chars total_chars=0 seen_paths="" base dir slug tmp_skill chars
+  max_skills_chars="$(jq -r '.skills.max_skills_chars // 24000' "$INPUTS_DIR/factory.json")"
+  tmp_skill="$(mktemp)"
+  # shellcheck disable=SC2064
+  trap "rm -f '$tmp_skill'" EXIT
+  while IFS= read -r pat; do
+    [ -n "$pat" ] || continue
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      # shellcheck disable=SC2254
+      case "$f" in
+        $pat)
+          base="${f##*/}"
+          [ "$base" = "SKILL.md" ] || continue
+          case "$f" in
+            */*) dir="${f%/*}"; slug="${dir##*/}" ;;
+            *) continue ;;
+          esac
+          if ! [[ "$slug" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; then
+            warn "skipping target skill '$f': invalid slug '$slug'"
+            continue
+          fi
+          if [ -n "$seen_paths" ] && grep -Fqx -- "$f" <<<"$seen_paths"; then
+            continue
+          fi
+          seen_paths="${seen_paths:+$seen_paths$'\n'}$f"
+          if [ -e "$INPUTS_DIR/skills/$slug/SKILL.md" ]; then
+            warn "skipping target skill '$f': duplicate slug '$slug'"
+            continue
+          fi
+          git -C "$WORK_DIR" show "$ref:$f" >"$tmp_skill"
+          chars="$(wc -c <"$tmp_skill" | tr -d ' ')"
+          if [ $((total_chars + chars)) -gt "$max_skills_chars" ]; then
+            log "skipping target skill '$f': cumulative chars ($((total_chars + chars))) exceeds max_skills_chars ($max_skills_chars)"
+            continue
+          fi
+          mkdir -p "$INPUTS_DIR/skills/$slug"
+          cp "$tmp_skill" "$INPUTS_DIR/skills/$slug/SKILL.md"
+          total_chars=$((total_chars + chars))
+          ;;
+        *) ;;
+      esac
+    done <<<"$tree"
+  done < <(jq -r '(.skills.paths // [])[]' "$INPUTS_DIR/factory.json")
+  rm -f "$tmp_skill"
+  trap - EXIT
 }
 
 mode_verify() {
@@ -269,12 +320,79 @@ mode_security() {
   log "security.json: $(jq -c '{cs: (.code_scanning | length), dep: (.dependabot | length), secrets: .secret_scanning.count, tracked: (.tracked_issues | length)}' "$INPUTS_DIR/security.json")"
 }
 
+mode_webhook() {
+  if [ -z "${RUN_ID:-}" ]; then
+    die "RUN_ID required"
+  fi
+  local is_webhook_run=0
+  case "${TRIGGER:-}" in
+    webhook:*) is_webhook_run=1 ;;
+  esac
+  case "$RUN_ID" in
+    incident-responder-*-webhook-*) is_webhook_run=1 ;;
+  esac
+  if [ -z "${FACTORY_URL:-}" ] || [ -z "${FACTORY_TOKEN:-}" ]; then
+    if [ "$is_webhook_run" -eq 1 ]; then
+      die "FACTORY_URL and FACTORY_TOKEN required for webhook-triggered run $RUN_ID"
+    fi
+    log "FACTORY_URL/FACTORY_TOKEN not set; skipping webhook payload"
+    return 0
+  fi
+  local resp status body rc=0
+  resp="$(mktemp)"
+  if ! printf 'header = "Authorization: Bearer %s"\n' "$FACTORY_TOKEN" \
+    | curl -sS --max-time 15 -w '\n%{http_code}' -K - \
+        "${FACTORY_URL%/}/runs/${RUN_ID}/webhook-payload" >"$resp"; then
+    rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$resp"
+    if [ "$is_webhook_run" -eq 1 ]; then
+      die "failed to fetch webhook payload (curl exit $rc)"
+    fi
+    warn "failed to fetch webhook payload (curl exit $rc); continuing without webhook.json"
+    return 0
+  fi
+  status="$(tail -n 1 "$resp")"
+  body="$(sed '$d' "$resp")"
+  rm -f "$resp"
+  case "$status" in
+    200)
+      if [ -n "$body" ] && jq -e . >/dev/null 2>&1 <<<"$body"; then
+        printf '%s\n' "$body" >"$INPUTS_DIR/webhook.json"
+        log "wrote $INPUTS_DIR/webhook.json"
+      else
+        if [ "$is_webhook_run" -eq 1 ]; then
+          die "webhook payload response is not valid JSON"
+        fi
+        warn "webhook payload response is not valid JSON; ignoring"
+        return 0
+      fi
+      ;;
+    404)
+      if [ "$is_webhook_run" -eq 1 ]; then
+        die "webhook payload missing (HTTP 404) for webhook-triggered run $RUN_ID"
+      fi
+      log "no webhook payload for run $RUN_ID (HTTP 404)"
+      return 0
+      ;;
+    *)
+      if [ "$is_webhook_run" -eq 1 ]; then
+        die "unexpected HTTP status $status fetching webhook payload"
+      fi
+      warn "unexpected HTTP status $status fetching webhook payload; continuing without webhook.json"
+      return 0
+      ;;
+  esac
+}
+
 case "$MODE" in
   json) mode_json ;;
   phases) mode_phases ;;
   context) mode_context ;;
   verify) mode_verify ;;
   security) mode_security ;;
+  webhook) mode_webhook ;;
   pr) fetch_pr_json "${PR:?PR required}" ;;
   *) die "unknown mode: $MODE" ;;
 esac

@@ -63,14 +63,9 @@ Every bug fix MUST fit `size:S`: at most `limits.max_plan_files` files (default 
    `plan:approved` (only set `needs_human: true` for risk paths/keywords if the issue is missing
    `risk:high`).
 3. Otherwise, check whether the fix actually fits `size:S` (at most `limits.max_plan_files` files, default 3,
-   and under ~100 changed lines) — even if the issue already carries `size:S`. If it exceeds `size:S`:
-   - If the issue body has `<!-- factory:split-depth 3 -->` (or higher), do NOT split further: set
-     `needs_human: true`, `files: []`, `steps: []`, `split_issues: []`, and explain in `risk_notes` why manual
-     breakdown is required.
-   - Otherwise, propose 2 to 10 `size:S` child issues in `split_issues` (each with `title`, `body` refining crisp
-     testable Acceptance criteria, Out of scope, and `Depends on` using `{child:K}`, `#N`, or `none`, and `labels`
-     including `size:S`), set `files: []`, `steps: []`, `needs_human: false`, and summarize the split in
-     `plan_md`.
+   and under ~100 changed lines) — even if already labeled `size:S`. If it exceeds `size:S`, call
+   `load_skill("issue-splitting")` and split via `split_issues` (respecting the depth-3 cap, `{child:K}`
+   ordering, `files: []`, `steps: []`).
    Otherwise plan at most 8 steps in this order:
    a. Add a regression test that reproduces the bug and fails for the stated reason (name the test file, the
       input, the assertion).

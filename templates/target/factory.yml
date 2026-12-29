@@ -117,3 +117,14 @@ honeycomb:
 # Private addresses and non-https are always refused.
 web:
   allowed_hosts: []
+
+# OS-level subprocess egress policy (loopback-only default; no "*" wildcard or IP literals).
+# denied_hosts always wins and is unioned with factory.config.json#network_policy.
+network_policy:
+  allowed_hosts: []
+  denied_hosts: []
+
+# Opt-in target runtime SKILL.md playbooks read strictly from the default branch into target:<slug>.
+skills:
+  paths: []                 # example: [".agents/runtime-skills/*/SKILL.md"]
+  max_skills_chars: 24000

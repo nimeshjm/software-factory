@@ -256,6 +256,24 @@ def test_incident_responder_non_zero_work_returns_none(tmp_path: Path) -> None:
     assert short_circuit_proposal("incident-responder", "respond", tmp_path) is None
 
 
+@pytest.mark.parametrize(
+    "hc",
+    [
+        {"enabled": False, "liveness": None, "errors": []},
+        {"enabled": True, "liveness": None, "errors": []},
+    ],
+)
+def test_incident_responder_webhook_payload_bypasses_short_circuit(
+    tmp_path: Path, hc: dict[str, object]
+) -> None:
+    _write_json(tmp_path / "honeycomb.json", hc)
+    _write_json(
+        tmp_path / "webhook.json",
+        {"source": "honeycomb-trigger", "subject": "webhook:honeycomb-trigger:t1", "payload": {"status": "TRIGGERED"}},
+    )
+    assert short_circuit_proposal("incident-responder", "respond", tmp_path) is None
+
+
 # --- verifier --------------------------------------------------------------
 
 

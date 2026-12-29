@@ -1,5 +1,6 @@
 import json
 
+import httpcore
 import httpx
 import pytest
 
@@ -173,3 +174,117 @@ def test_any_host_still_refuses_private_dns(monkeypatch, set_prof):
     set_prof(web={"allowed_hosts": ["*"]})
     monkeypatch.setattr(fetch, "_resolve", lambda h: ["10.0.0.7"])
     assert fetch.fetch_url("https://internal.example.net/").startswith("error: blocked fetch_private_address")
+
+
+def test_resolve_and_validate(monkeypatch):
+    monkeypatch.setattr(fetch, "_resolve", lambda h: ["93.184.216.34"])
+    assert fetch.resolve_and_validate("example.com") == ["93.184.216.34"]
+
+    monkeypatch.setattr(fetch, "_resolve", lambda h: ["127.0.0.1"])
+    with pytest.raises(ValueError, match="blocked fetch_private_address"):
+        fetch.resolve_and_validate("localhost")
+    assert fetch.resolve_and_validate("localhost", allow_loopback=True) == ["127.0.0.1"]
+
+    monkeypatch.setattr(fetch, "_resolve", lambda h: [])
+    with pytest.raises(ValueError, match="could not resolve"):
+        fetch.resolve_and_validate("empty.example")
+
+    monkeypatch.setattr(fetch, "_resolve", lambda h: (_ for _ in ()).throw(OSError("nxdomain")))
+    with pytest.raises(ValueError, match="could not resolve"):
+        fetch.resolve_and_validate("missing.example")
+
+
+def test_pinned_ip_backend_refuses_unpinned_host():
+    backend = fetch._PinnedIPBackend()
+    with pytest.raises(httpcore.ConnectError, match="refusing unpinned host: example.com"):
+        backend.connect_tcp("example.com", 443)
+
+    tok = fetch._PINNED_IPS.set({"other.example": ["93.184.216.34"]})
+    try:
+        with pytest.raises(httpcore.ConnectError, match="refusing unpinned host: example.com"):
+            backend.connect_tcp("example.com", 443)
+    finally:
+        fetch._PINNED_IPS.reset(tok)
+
+
+def test_dns_rebinding_pinned_ip_and_redirects(monkeypatch, set_prof):
+    set_prof(web={"allowed_hosts": ["rebind.example", "hop2.example"]})
+
+    lookups: dict[str, int] = {}
+
+    def stub_resolve(host: str) -> list[str]:
+        lookups[host] = lookups.get(host, 0) + 1
+        if host == "rebind.example":
+            return ["93.184.216.34"] if lookups[host] == 1 else ["169.254.169.254"]
+        if host == "hop2.example":
+            return ["93.184.216.35"] if lookups[host] == 1 else ["127.0.0.1"]
+        raise AssertionError(f"unexpected lookup: {host}")
+
+    monkeypatch.setattr(fetch, "_resolve", stub_resolve)
+
+    responses = [
+        (
+            b"HTTP/1.1 302 Found\r\n"
+            b"Location: https://hop2.example/final\r\n"
+            b"Connection: close\r\n"
+            b"Content-Length: 0\r\n\r\n"
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: text/plain\r\n"
+            b"Connection: close\r\n"
+            b"Content-Length: 9\r\n\r\n"
+            b"pinned-ok"
+        ),
+    ]
+    dialed: list[tuple[str, int]] = []
+    sni_hosts: list[str | None] = []
+    sent_requests: list[bytes] = []
+
+    class _FakeStream(httpcore.NetworkStream):
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+            self._pos = 0
+            self._closed = False
+            self._req = bytearray()
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            chunk = self._payload[self._pos:self._pos + max_bytes]
+            self._pos += len(chunk)
+            return chunk
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            self._req.extend(buffer)
+            if buffer and len(sent_requests) < len(dialed):
+                sent_requests.append(bytes(self._req))
+            elif sent_requests:
+                sent_requests[-1] = bytes(self._req)
+
+        def close(self) -> None:
+            self._closed = True
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None):  # noqa: ANN001
+            assert ssl_context.check_hostname is True
+            sni_hosts.append(server_hostname)
+            return self
+
+        def get_extra_info(self, info: str):  # noqa: ANN001
+            if info == "is_readable":
+                return False
+            return None
+
+    def spy_connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):  # noqa: ANN001
+        dialed.append((host, port))
+        return _FakeStream(responses[len(dialed) - 1])
+
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", spy_connect_tcp)
+
+    out = fetch.fetch_url("https://rebind.example/start")
+    assert out.startswith("HTTP 200 text/plain\n<untrusted source=")
+    assert "pinned-ok" in out
+    assert dialed == [("93.184.216.34", 443), ("93.184.216.35", 443)]
+    assert sni_hosts == ["rebind.example", "hop2.example"]
+    assert b"Host: rebind.example\r\n" in sent_requests[0]
+    assert b"Host: hop2.example\r\n" in sent_requests[1]
+    assert lookups == {"rebind.example": 1, "hop2.example": 1}
+    assert fetch._PINNED_IPS.get() is None

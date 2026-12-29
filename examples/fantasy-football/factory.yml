@@ -135,3 +135,11 @@ honeycomb:
 
 web:
   allowed_hosts: ["*"]          # any public https host; web results and fetched text are untrusted data
+
+network_policy:
+  allowed_hosts: []
+  denied_hosts: []
+
+skills:
+  paths: []
+  max_skills_chars: 24000

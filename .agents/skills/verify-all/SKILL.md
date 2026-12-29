@@ -14,6 +14,8 @@ Matches all steps of the `python` job in `.github/workflows/ci.yml`:
 ```sh
 uv run pytest -q \
   && uv run python -m factory.scorers validate \
+  && uv run python -m factory.skills validate \
+  && uv run python -m factory.webhooks validate \
   && scripts/honeycomb-board.sh --dry-run \
   && uv run python -m factory.benchmarks validate --suite benchmarks/synthetic \
   && uv run python -m factory.benchmarks run --suite benchmarks/synthetic --fake-model --out /tmp/bench-out && rm -rf /tmp/bench-out
@@ -60,11 +62,11 @@ fail=0
 while IFS= read -r f; do
   if [ ! -s "$f" ]; then echo "ERROR $f: prompt is empty"; fail=1; continue; fi
   if ! grep -qi proposal "$f"; then echo "ERROR $f: prompt does not mention 'proposal'"; fail=1; fi
-done < <(find agents -type f -name '*.md' | sort)
+done < <(find agents -type f -name '*.md' ! -path 'agents/*/skills/*' | sort)
 while IFS= read -r f; do
   n="$(grep -o '{{target_profile}}' "$f" | wc -l)"
   if [ "$n" -ne 1 ]; then echo "ERROR $f: prompt must contain {{target_profile}} exactly once (found $n)"; fail=1; fi
-done < <(find agents -mindepth 2 -type f -name '*.md' ! -name README.md ! -path 'agents/_shared/*' | sort)
+done < <(find agents -mindepth 2 -type f -name '*.md' ! -name README.md ! -path 'agents/_shared/*' ! -path 'agents/*/skills/*' | sort)
 exit "$fail"
 ```
 

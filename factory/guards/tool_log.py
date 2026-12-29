@@ -40,6 +40,8 @@ def _target(name: str, inp: Any, text: str, status: str, http_status: int | None
         return str(inp.get("query", ""))
     if name in PATH_TOOLS:
         return str(inp.get("path", ""))
+    if name in ("load_skill", "read_context"):
+        return str(inp.get("name") or "")
     if name == "search_files":
         return " ".join(str(inp[k]) for k in ("pattern", "path_glob") if inp.get(k))
     if name == "shell_in_workspace":

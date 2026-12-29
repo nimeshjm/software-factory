@@ -46,3 +46,17 @@ def test_synthetic_benchmarks_have_no_target_leaks():
     assert d.is_dir(), "benchmarks/synthetic/ missing"
     hits = _scan(d)
     assert not hits, "\n" + "\n".join(hits)
+
+
+def test_skills_have_no_target_leaks():
+    d = ROOT / "skills"
+    assert d.is_dir(), "skills/ missing"
+    hits = _scan(d)
+    assert not hits, "\n" + "\n".join(hits)
+
+
+def test_webhooks_have_no_target_leaks():
+    d = ROOT / "webhooks"
+    assert d.is_dir(), "webhooks/ missing"
+    hits = _scan(d)
+    assert not hits, "\n" + "\n".join(hits)

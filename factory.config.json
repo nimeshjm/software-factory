@@ -16,6 +16,10 @@
     "objects.githubusercontent.com",
     "api.eu1.honeycomb.io"
   ],
+  "network_policy": {
+    "allowed_hosts": [],
+    "denied_hosts": []
+  },
   "billing": {
     "enabled": true,
     "monthly_cap_gbp": 6,
@@ -35,7 +39,7 @@
     "max_open_factory_prs": 3
   },
   "scorers": {
-    "enabled": false,
+    "enabled": true,
     "dir": "scorers",
     "default_model": "cheap",
     "budget_cap_usd": 0.0

@@ -8,6 +8,7 @@ from .context import read_context
 from .fetch import fetch_url
 from .files import edit_file, list_files, read_file, search_files
 from .honeycomb import honeycomb_query
+from .skills import load_skill
 from .web_search import web_search
 from .shell import git_commit, run_checks, shell_in_workspace
 
@@ -23,6 +24,7 @@ TOOL_REGISTRY: dict[str, Any] = {
     "fetch_url": fetch_url,
     "web_search": web_search,
     "read_context": read_context,
+    "load_skill": load_skill,
 }
 
 

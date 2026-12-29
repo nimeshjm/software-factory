@@ -6,6 +6,7 @@ cannot flood a prompt.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import warnings
 from typing import Annotated, Any
@@ -145,6 +146,42 @@ class Web(_P):
     _check_hosts = field_validator("allowed_hosts")(_hostnames)
 
 
+def _strict_hostnames(hosts: list[str]) -> list[str]:
+    out: list[str] = []
+    for raw in hosts:
+        h = raw.strip().lower()
+        if not h:
+            raise ValueError("host entries must be non-empty")
+        if h == "*":
+            raise ValueError("wildcard '*' is not allowed in network_policy")
+        try:
+            ipaddress.ip_address(h)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"IP literal {h!r} is not allowed in network_policy; use a hostname")
+        if not _HOST_RE.match(h):
+            raise ValueError(f"invalid host {h!r}: use a lowercase hostname or '*.suffix' (no scheme, port or path)")
+        if h.startswith("*.") and "." not in h[2:]:
+            raise ValueError(f"invalid host {h!r}: wildcard needs a registrable suffix like '*.example.com'")
+        if h not in out:
+            out.append(h)
+    return out
+
+
+class NetworkPolicy(_P):
+    allowed_hosts: StrList = Field(default_factory=list)
+    denied_hosts: StrList = Field(default_factory=list)
+
+    _check_allowed = field_validator("allowed_hosts")(_strict_hostnames)
+    _check_denied = field_validator("denied_hosts")(_strict_hostnames)
+
+
+class SkillsConfig(_P):
+    paths: StrList = Field(default_factory=list)
+    max_skills_chars: int = Field(24000, ge=1000, le=200000)
+
+
 _LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$")
 ROLES = ("product", "development", "testing")
 
@@ -211,6 +248,8 @@ class TargetProfile(_P):
     deploy: Deploy = Field(default_factory=Deploy)
     honeycomb: HoneycombProfile = Field(default_factory=HoneycombProfile)
     web: Web = Field(default_factory=Web)
+    network_policy: NetworkPolicy = Field(default_factory=NetworkPolicy)
+    skills: SkillsConfig = Field(default_factory=SkillsConfig)
     amigos: Amigos = Field(default_factory=Amigos)
     plan_review: PlanReview = Field(default_factory=PlanReview)
 

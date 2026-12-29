@@ -8,6 +8,8 @@ import subprocess
 
 from strands import tool
 
+from . import net_sandbox
+from .net_sandbox import SandboxUnavailableError
 from .profile import get_profile
 from .workspace import clean_env, workspace_root
 
@@ -93,15 +95,13 @@ def _workspace_fingerprint() -> str | None:
 
 def _run(args: list[str] | str, *, shell: bool, timeout: float) -> tuple[int, str]:
     cwd = workspace_root()
+    cmd: list[str] = ["sh", "-c", args] if shell else args  # type: ignore[assignment]
     try:
-        proc = subprocess.run(
-            ["sh", "-c", args] if shell else args,  # type: ignore[list-item]
+        proc = net_sandbox.run_sandboxed(
+            cmd,
             cwd=cwd,
             env=clean_env(),
-            capture_output=True,
-            text=True,
             timeout=timeout,
-            stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"")
@@ -131,7 +131,10 @@ def shell_in_workspace(command: str, timeout: int = 120) -> str:
         timeout: Timeout in seconds (default 120).
     """
     timeout = max(1, min(int(timeout), 600))
-    code, out = _run(command, shell=True, timeout=timeout)
+    try:
+        code, out = _run(command, shell=True, timeout=timeout)
+    except SandboxUnavailableError as exc:
+        return f"error: blocked net_sandbox: {exc}"
     return f"exit_code={code}\n{_clip(out)}"
 
 
@@ -149,37 +152,40 @@ def run_checks() -> str:
     if fp is not None and (cached := _PASS_CACHE.get(cache_key)) is not None and cached[0] == fp:
         return "checks: PASS (cached; unchanged tree)\n" + cached[1]
     auto_formatted = False
-    if fmt and _git_is_dirty():
-        fmt_code, fmt_out = _run(fmt, shell=True, timeout=300)
-        if fmt_code != 0:
-            return (
-                "checks: FAIL\n"
-                + f"format: FAIL (exit {fmt_code})\n"
-                + _tail(fmt_out, 60)
-                + "\n(stopped at first failing step)"
-            )
-        fp_after = _workspace_fingerprint()
-        if fp_after != fp:
-            auto_formatted = True
-            fp = fp_after
-            if fp is not None and (cached := _PASS_CACHE.get(cache_key)) is not None and cached[0] == fp:
+    try:
+        if fmt and _git_is_dirty():
+            fmt_code, fmt_out = _run(fmt, shell=True, timeout=300)
+            if fmt_code != 0:
                 return (
-                    "checks: PASS (cached; unchanged tree)\n"
-                    "format: PASS (auto-formatted)\n"
-                    + cached[1]
+                    "checks: FAIL\n"
+                    + f"format: FAIL (exit {fmt_code})\n"
+                    + _tail(fmt_out, 60)
+                    + "\n(stopped at first failing step)"
                 )
-    check_lines: list[str] = []
-    for name, cmd in steps:
-        code, out = _run(cmd, shell=True, timeout=600)
-        if code == 0:
-            check_lines.append(f"{name}: PASS (exit 0)")
-            continue
-        fail_lines = (["format: PASS (auto-formatted)"] if auto_formatted else []) + check_lines + [
-            f"{name}: FAIL (exit {code})",
-            _tail(out, 60),
-            "(stopped at first failing step)",
-        ]
-        return "checks: FAIL\n" + "\n".join(fail_lines)
+            fp_after = _workspace_fingerprint()
+            if fp_after != fp:
+                auto_formatted = True
+                fp = fp_after
+                if fp is not None and (cached := _PASS_CACHE.get(cache_key)) is not None and cached[0] == fp:
+                    return (
+                        "checks: PASS (cached; unchanged tree)\n"
+                        "format: PASS (auto-formatted)\n"
+                        + cached[1]
+                    )
+        check_lines: list[str] = []
+        for name, cmd in steps:
+            code, out = _run(cmd, shell=True, timeout=600)
+            if code == 0:
+                check_lines.append(f"{name}: PASS (exit 0)")
+                continue
+            fail_lines = (["format: PASS (auto-formatted)"] if auto_formatted else []) + check_lines + [
+                f"{name}: FAIL (exit {code})",
+                _tail(out, 60),
+                "(stopped at first failing step)",
+            ]
+            return "checks: FAIL\n" + "\n".join(fail_lines)
+    except SandboxUnavailableError as exc:
+        return f"error: blocked net_sandbox: {exc}"
     cached_text = "\n".join(check_lines)
     if fp is not None:
         _PASS_CACHE[cache_key] = (fp, cached_text)
@@ -198,24 +204,27 @@ def git_commit(message: str) -> str:
     if not msg:
         return "error: empty commit message"
     full = f"{msg}\n\n{TRAILER}\n"
-    code, out = _run(["git", "add", "-A"], shell=False, timeout=60)
-    if code != 0:
-        return f"error: git add failed\n{_tail(out, 20)}"
-    code, out = _run(["git", "status", "--porcelain"], shell=False, timeout=60)
-    if not out.strip():
-        return "nothing to commit"
-    code, out = _run(
-        [
-            "git",
-            "-c", "user.name=software-factory",
-            "-c", "user.email=factory@users.noreply.github.com",
-            "commit", "-m", full,
-        ],
-        shell=False,
-        timeout=60,
-    )
-    if code != 0:
-        return f"error: git commit failed\n{_tail(out, 20)}"
-    _, sha = _run(["git", "rev-parse", "--short", "HEAD"], shell=False, timeout=30)
-    _, branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], shell=False, timeout=30)
+    try:
+        code, out = _run(["git", "add", "-A"], shell=False, timeout=60)
+        if code != 0:
+            return f"error: git add failed\n{_tail(out, 20)}"
+        code, out = _run(["git", "status", "--porcelain"], shell=False, timeout=60)
+        if not out.strip():
+            return "nothing to commit"
+        code, out = _run(
+            [
+                "git",
+                "-c", "user.name=software-factory",
+                "-c", "user.email=factory@users.noreply.github.com",
+                "commit", "-m", full,
+            ],
+            shell=False,
+            timeout=60,
+        )
+        if code != 0:
+            return f"error: git commit failed\n{_tail(out, 20)}"
+        _, sha = _run(["git", "rev-parse", "--short", "HEAD"], shell=False, timeout=30)
+        _, branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], shell=False, timeout=30)
+    except SandboxUnavailableError as exc:
+        return f"error: blocked net_sandbox: {exc}"
     return f"committed {sha.strip()} on {branch.strip()}"

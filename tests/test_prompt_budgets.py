@@ -13,6 +13,7 @@ from factory.guards.prompt_stats import measure_fixed_prompt
 from factory.prompts import build_task_message, load_system_prompt, split_context
 from factory.run import inline_context_for, tools_for_run
 from factory.schemas.target_profile import TargetProfile
+from factory.skills import discover_skills
 from factory.tools.registry import build_tools
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -369,12 +370,14 @@ def _measure_turn1(tmp_path: Path, agent: str, phase: str, labels: list[str]) ->
     inputs, out_dir, ws_dir, profile = _build_turn1_fixture(tmp_path, agent, phase, labels)
     spec = apply_spike_model(cfg, resolve_run_spec(cfg, agent, phase), labels)
     inline_ctx = inline_context_for(spec.context, phase)
+    skills = discover_skills(agent, phase, set(labels), factory_root=ROOT)
     tool_names = tools_for_run(
         agent,
         phase,
         spec.tools,
         set(labels),
         bool(split_context(inputs, profile, inline_ctx)[1]),
+        has_skills=bool(skills),
     )
 
     system_prompt = load_system_prompt(agent, phase, profile=profile)
@@ -387,6 +390,7 @@ def _measure_turn1(tmp_path: Path, agent: str, phase: str, labels: list[str]) ->
         profile,
         context_globs=inline_ctx,
         workspace=ws_dir,
+        skills=skills,
     )
     return measure_fixed_prompt(system_prompt, tool_specs, task_message)
 

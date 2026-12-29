@@ -207,3 +207,137 @@ def test_check_context_cli(tmp_path, capsys):
     assert schemas_main(["check-context", "--profile", str(prof), "--root", str(root)]) == 1
     cap = capsys.readouterr()
     assert cap.out == "" and "AGENTS.md 1200" in cap.err and "total 1210 > 1000" in cap.err
+
+
+def test_network_policy_and_skills_defaults_and_validation():
+    p = TargetProfile()
+    assert p.network_policy.allowed_hosts == [] and p.network_policy.denied_hosts == []
+    assert p.skills.paths == [] and p.skills.max_skills_chars == 24000
+
+    ok = TargetProfile.model_validate({
+        "network_policy": {
+            "allowed_hosts": ["Registry.NPMjs.org", "*.PyPI.org", "registry.npmjs.org"],
+            "denied_hosts": ["Evil.example.com"],
+        },
+        "skills": {"paths": [".agents/skills/*/SKILL.md"], "max_skills_chars": 12000},
+    })
+    assert ok.network_policy.allowed_hosts == ["registry.npmjs.org", "*.pypi.org"]
+    assert ok.network_policy.denied_hosts == ["evil.example.com"]
+    assert ok.skills.paths == [".agents/skills/*/SKILL.md"]
+    assert ok.skills.max_skills_chars == 12000
+
+    for bad_host in ("*", "1.2.3.4", "::1", "https://example.com", "example.com:443", "*.com", ""):
+        with pytest.raises(ValidationError):
+            TargetProfile.model_validate({"network_policy": {"allowed_hosts": [bad_host]}})
+        with pytest.raises(ValidationError):
+            TargetProfile.model_validate({"network_policy": {"denied_hosts": [bad_host]}})
+
+    for bad_chars in (999, 200001):
+        with pytest.raises(ValidationError):
+            TargetProfile.model_validate({"skills": {"max_skills_chars": bad_chars}})
+
+    with pytest.raises(ValidationError):
+        TargetProfile.model_validate({"network_policy": {"extra": 1}})
+    with pytest.raises(ValidationError):
+        TargetProfile.model_validate({"skills": {"extra": 1}})
+
+
+def test_render_target_profile_network_policy():
+    default_rendered = render_target_profile(TargetProfile())
+    assert "Subprocess network (`shell_in_workspace`, `run_checks`): loopback-only" in default_rendered
+
+    allow_only = TargetProfile.model_validate({"network_policy": {"allowed_hosts": ["registry.npmjs.org"]}})
+    allow_rendered = render_target_profile(allow_only)
+    assert "allowlist `registry.npmjs.org`" in allow_rendered
+
+    both = TargetProfile.model_validate({
+        "network_policy": {"allowed_hosts": ["*.pypi.org"], "denied_hosts": ["evil.example.com"]},
+    })
+    both_rendered = render_target_profile(both)
+    assert "allowlist `*.pypi.org`; denied `evil.example.com`" in both_rendered
+
+
+def test_check_context_cli_with_skills(tmp_path, capsys):
+    root = tmp_path / "repo"
+    (root / ".agents" / "skills" / "one").mkdir(parents=True)
+    (root / ".agents" / "skills" / "one" / "SKILL.md").write_text("s" * 500)
+    (root / ".agents" / "skills" / "one" / "notes.md").write_text("x" * 5000)  # only SKILL.md counts
+    (root / "node_modules" / "pkg").mkdir(parents=True)
+    (root / "node_modules" / "pkg" / "SKILL.md").write_text("n" * 5000)  # skipped dir
+    prof = tmp_path / "factory.json"
+    prof.write_text(json.dumps({
+        "skills": {"paths": [".agents/skills/*/SKILL.md", "node_modules/*/SKILL.md"], "max_skills_chars": 1000},
+    }))
+    assert schemas_main(["check-context", "--profile", str(prof), "--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "skill .agents/skills/one/SKILL.md 500" in out
+    assert "skills total 500 <= 1000" in out
+
+    (root / ".agents" / "skills" / "two").mkdir(parents=True)
+    (root / ".agents" / "skills" / "two" / "SKILL.md").write_text("t" * 600)
+    prof.write_text(json.dumps({
+        "skills": {"paths": [".agents/skills/*/SKILL.md"], "max_skills_chars": 1000},
+    }))
+    assert schemas_main(["check-context", "--profile", str(prof), "--root", str(root)]) == 1
+    cap = capsys.readouterr()
+    assert "skills total 1100 > 1000" in cap.err
+
+
+def test_run_wires_skills_and_network_policy_and_resets_state(tmp_path, monkeypatch):
+    from factory import run as run_mod
+    from factory.schemas.target_profile import NetworkPolicy
+    from factory.tools import net_sandbox, skills as skill_tools
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("WORKSPACE", str(ws))
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    out = tmp_path / "out"
+    (inputs / "run.json").write_text(json.dumps({"run_id": "r-wire", "agent": "triage", "phase": "triage"}))
+    (inputs / "issue.json").write_text(json.dumps({"number": 1, "title": "t", "body": "b", "labels": []}))
+    (inputs / "issues.json").write_text("[]")
+    (inputs / "factory.json").write_text(json.dumps({
+        "network_policy": {"allowed_hosts": ["registry.npmjs.org", "bad.example.com"]},
+        "skills": {"paths": [".agents/skills/*/SKILL.md"], "max_skills_chars": 5000},
+    }))
+    sk = inputs / "skills" / "custom-hint"
+    sk.mkdir(parents=True)
+    (sk / "SKILL.md").write_text("---\nslug: custom-hint\ndescription: Target hint\n---\nTarget body\n")
+
+    assert run_mod.tools_for_run("triage", "triage", ["read_file"], set(), False) == ["read_file"]
+    assert run_mod.tools_for_run("triage", "triage", ["read_file"], set(), False, has_skills=True) == [
+        "read_file", "load_skill",
+    ]
+    assert run_mod.tools_for_run("triage", "triage", ["read_file", "load_skill"], set(), False, has_skills=True) == [
+        "read_file", "load_skill",
+    ]
+
+    captured: dict[str, object] = {}
+    base_cfg = C.load_config()
+    base_cfg["network_policy"] = {"allowed_hosts": [], "denied_hosts": ["bad.example.com"]}
+    monkeypatch.setattr(run_mod, "load_config", lambda *a, **k: base_cfg)
+
+    real_build = run_mod._build_model
+
+    def spy_build(spec, fake, cfg=None, deadline_monotonic=None):
+        captured["policy"] = net_sandbox.get_network_policy()
+        captured["skills"] = skill_tools.skill_names()
+        return real_build(spec, True, cfg, deadline_monotonic=deadline_monotonic)
+
+    monkeypatch.setattr(run_mod, "_build_model", spy_build)
+
+    rc = run_mod.main([
+        "--agent", "triage", "--phase", "triage",
+        "--inputs", str(inputs), "--out", str(out), "--dry-run", "--fake-model",
+    ])
+    assert rc == 0
+    assert captured["policy"] == NetworkPolicy(
+        allowed_hosts=["registry.npmjs.org", "bad.example.com"],
+        denied_hosts=["bad.example.com"],
+    )
+    assert "issue-splitting" in captured["skills"]
+    assert "target:custom-hint" in captured["skills"]
+    # Process-wide state must be reset in finally
+    assert skill_tools.skill_names() == []
+    assert net_sandbox.get_network_policy() == NetworkPolicy()

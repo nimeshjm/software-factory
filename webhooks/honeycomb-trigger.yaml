@@ -1,0 +1,13 @@
+name: honeycomb-trigger
+enabled: false
+auth:
+  mode: header_token
+  header: X-Honeycomb-Webhook-Token
+  secret_env: HONEYCOMB_WEBHOOK_SECRET
+delivery_id_header: X-Honeycomb-Delivery-Id
+target_agent: incident-responder
+subject_json_path: trigger.id
+debounce_minutes: 60
+max_payload_bytes: 32768
+match:
+  status: TRIGGERED
