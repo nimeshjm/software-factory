@@ -1,6 +1,6 @@
 ---
 name: verify-all
-description: Runs the full local verification matrix matching .github/workflows/ci.yml (Python harness tests, target profile and context checks, control-plane tests and dry-run deploy, shellcheck, actionlint, config sync, prompt lint) plus .agents/ customization validation.
+description: Runs the full local verification matrix matching .github/workflows/ci.yml (Python harness tests, scorers validation, Honeycomb board dry-run, synthetic benchmark validation/replay, target profile and context checks, control-plane tests and dry-run deploy, shellcheck, actionlint, config sync, prompt lint) plus .agents/ customization and ignored-fixture validation.
 ---
 
 # Verify all
@@ -9,11 +9,17 @@ Run the complete local verification suite matching `.github/workflows/ci.yml` pl
 
 ## 1. Python harness
 
+Matches all steps of the `python` job in `.github/workflows/ci.yml`:
+
 ```sh
-uv run pytest -q
+uv run pytest -q \
+  && uv run python -m factory.scorers validate \
+  && scripts/honeycomb-board.sh --dry-run \
+  && uv run python -m factory.benchmarks validate --suite benchmarks/synthetic \
+  && uv run python -m factory.benchmarks run --suite benchmarks/synthetic --fake-model --out /tmp/bench-out && rm -rf /tmp/bench-out
 ```
 
-- When running offline or sandboxed without `uv sync`, run `.venv/bin/pytest -q`.
+- When running offline or sandboxed without `uv sync`, replace `uv run pytest` with `.venv/bin/pytest` and `uv run python` with `.venv/bin/python`.
 
 ## 2. Control plane
 
@@ -85,3 +91,13 @@ assert "description:" in fm, f"{sys.argv[1]}: missing description"
 ' "$f" "$dir"
 done
 ```
+
+## 7. Clean-checkout / ignored-fixture check
+
+Catch newly created fixtures or inputs silently shadowed by `.gitignore` (which still pass locally but disappear in CI checkouts):
+
+```sh
+git status --ignored --short
+```
+
+- Confirm nothing newly added under `benchmarks/`, `scorers/`, `tests/`, `examples/`, or `templates/` appears as `!!` (only expected runtime/cache entries like `.venv/`, `node_modules/`, `__pycache__/`, `.pytest_cache/`, `.wrangler/`, `/inputs/`, `/out/`, `/work/`).

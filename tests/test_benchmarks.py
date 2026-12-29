@@ -366,6 +366,17 @@ def test_benchmark_inputs_not_gitignored():
         bench_paths.extend(str(p.relative_to(ROOT)) for p in files)
     bench_paths.append("examples/sample/benchmarks/inputs/t1/issue.json")
 
+    skip_parts = {"__pycache__", ".pytest_cache", "node_modules", ".venv"}
+    skip_suffixes = {".pyc"}
+    for rel_dir in ("benchmarks", "scorers", "tests", "examples", "templates"):
+        base = ROOT / rel_dir
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
+            if p.is_file() and not (set(p.parts) & skip_parts) and p.suffix not in skip_suffixes and p.name != ".DS_Store":
+                bench_paths.append(str(p.relative_to(ROOT)))
+    bench_paths = sorted(set(bench_paths))
+
     bench_check = subprocess.run(
         ["git", "check-ignore", "--no-index", *bench_paths],
         cwd=str(ROOT),
