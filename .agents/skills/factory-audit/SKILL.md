@@ -24,7 +24,7 @@ The report has: control plane `/status`; factory commits; a run table with count
 
 ## 2. Compare with the plan
 
-Read `HANDOFF.md` `## Do next` and `**Open issues on fantasy-football**`. For every item the plan says should happen (a release, a run, a merge, a relabel, a close), find its evidence in the report: the run id, the label event, the PR, the comment. Classify each as done, in progress, stalled or not started. An item with no evidence is not started, whatever the prose says.
+Read `HANDOFF.md` `## Do next` and `### Open issues and PRs on fantasy-football`. For every item the plan says should happen (a release, a run, a merge, a relabel, a close), find its evidence in the report: the run id, the label event, the PR, the comment. Classify each as done, in progress, stalled or not started. An item with no evidence is not started, whatever the prose says.
 
 Also read the window's factory commits and `git status`: a fix landed yesterday should show up as a changed outcome today (a retry that succeeded, a skip reason that disappeared from the tick).
 
@@ -36,14 +36,13 @@ For each run that did not succeed, read the lines at the `##[error]` markers (`h
 
 | Symptom | Meaning | Action |
 |---|---|---|
-| `HTTP 5xx`, `Gateway Timeout`, `invalid character 'S' looking for beginning of value` (a non-JSON 5xx body) | GitHub transient | check a later run retried and succeeded; `15c7e70` added retries to push, PR creation and label edits only |
+| `HTTP 5xx`, `Gateway Timeout`, `invalid character 'S' looking for beginning of value` (a non-JSON 5xx body) | GitHub transient | check a later run retried and succeeded (`scripts/lib.sh` retries transient 5xx/GraphQL errors on push, PR creation, and label edits) |
 | `startup_failure` with no jobs and no log | GitHub Actions did not start the job | expected noise if the next tick ran fine; the control plane marks it `lost` and alerts |
-| `stop_reason` other than `end_turn` (`quota`, `latency`, `context`, `turns`, `output_guard`, `no_inputs`, `needs_human`) | a guard stopped the agent | compare with the `HANDOFF.md` run history for that issue; a repeat means the budget or prompt needs work, not a retry |
+| `stop_reason` not in (`end_turn`, `reused_review`, `no_work`) — e.g. `quota_cap`, `timeout`, `context_oversize`, `limit_turns`, `limit_total_tokens`, `no_edits_stall`, `output_guard`, `no_inputs`, `needs_human`, `max_tokens`, `model_overloaded` | a guard or limit stopped the agent | compare with `HANDOFF.md` and `CONTRACTS.md` (`## Stop reasons in result.json`); a repeat means the budget or prompt needs work, not a retry |
 | `no successful phases to apply` | the harness never ran | look at the gather steps |
 
 Known noise, do not report as a problem unless it changes:
 - the reviewer runs hourly on the oldest open Dependabot PR and posts a `factory:review` comment without merging (`lit_dependencies` cover `wrangler` and `@cloudflare/*`);
-- the incident responder's `honeycomb_query` and `inputs/honeycomb.json` errors (Honeycomb reads are disabled on the free plan);
 - security-triage proposing nothing at 06:00 (all alerts already tracked);
 - the Python `RuntimeWarning` about `output_guard` in the apply step.
 

@@ -6,16 +6,16 @@ An autonomous software factory that takes a target repository from issue to merg
 - **Public Honeycomb board:** <https://ui.eu1.honeycomb.io/nimeshjm-personal/environments/software-factory/board/yb-Lgtn8QgrJ>
 - **Example merged factory PRs:** [#131 bug fix, Dream Team response shape](https://github.com/nimeshjm/fantasy-football/pull/131) · [#129 feature, revised once then approved](https://github.com/nimeshjm/fantasy-football/pull/129) · [#126 security fix, stack-trace exposure](https://github.com/nimeshjm/fantasy-football/pull/126) · [#105 docs change, merged lights-off](https://github.com/nimeshjm/fantasy-football/pull/105)
 
-**Production snapshot (30 days to 2026-11-22):** 4 of 4 factory-authored PRs merged (1 dark, 3 lit with human approval), 3 of 4 on the first pass (one needed its `revise` round) | 7 of 8 Dependabot bumps merged by the factory | 577 agent runs, 94% successful | 2,264 model calls, about 75 a day against a 400/day quota | free-tier infrastructure <!-- Sources: GitHub PR search on the target (PRs); Honeycomb `factory` dataset, run.finished events (runs, calls). TODO: avg model calls per merged PR once pr.closed events reach Honeycomb (panels 15-pr-acceptance, 16-pr-outcomes are empty: no pr.closed events in this window). -->
+**Production snapshot (30 days to 2026-11-22):** 4 of 4 factory-authored PRs merged (1 dark, 3 lit with human approval), 3 of 4 on the first pass (one needed its `revise` round) | 7 of 8 Dependabot bumps merged by the factory | 577 agent runs, 94% successful | 2,264 model calls, about 75 a day against a 400/day quota | free-tier infrastructure
 
 ## Core architectural bets
 
 | Bet | How it is enforced |
 |---|---|
-| **Zero-trust agent sandbox: agents propose, pipelines act** | The agent process holds only its Gemini keys (`GEMINI_API_KEY`, plus an optional free-tier `GEMINI_FREE_API_KEY` used first), a read-only Honeycomb query key for the incident responder and a Tavily key for builder/bug-fixer (read inside their tools and never exported to shell). It emits a schema-validated `proposal.json`; `scripts/apply-proposal.sh`, under a short-lived GitHub App token, is the only code that mutates GitHub, and it applies policy first. No agent holds a GitHub, Cloudflare or smoke-test token. |
-| **Deterministic control plane** | A Cloudflare Worker + D1 owns webhooks, a 15-minute pre-flight cron, per-subject locks, a daily model-call quota, per-subject exponential failure backoff (1 h, 3 h, then a 24 h `failure-cap`), backpressure on open factory PRs, and a kill switch (`/admin/pause`). Policy is pure, unit-tested code (`factory/policy/`, `control-plane/src/preflight.ts`). |
-| **Graduated autonomy and governance** | A PR is `autonomy:dark` (merges on green CI with all threads resolved) only if every changed path is inside the target's `dark_paths` (or, with `dark_dependency_bumps: true`, is a Dependabot bump confined to `toolchain.dependency_files` and outside `lit_dependencies`); anything else is `autonomy:lit` and merges only on approval from a human named in the target's `amigos` (the Three Amigos contract). `risk:high` work stops at the plan until a human adds `plan:approved`, and plans that set `needs_human` or touch protected paths always hold. A reviewer's `request_changes` gets exactly one bounded `revise` attempt, then `needs-human`. |
-| **Unit economics and model resilience** | Runs on free tiers (GitHub Actions, Cloudflare, Honeycomb, and Gemini first), with a billing-linked Gemini key as overflow under a daily paid budget the control plane hands out per run. Tiered model routing (cheap / strong / spike keys), automatic fallback chains on daily-quota 429s and on unresponsive or stalled streams, and `BudgetGuard`, which nudges the agent and reserves a finalization turn to commit and emit a proposal before a phase exhausts its token, turn or call budget (with `scripts/salvage-run.sh` backing up uncommitted work if it still fails). |
+| **Zero-trust agent sandbox: agents propose, pipelines act** | Agents hold only Gemini keys (`GEMINI_API_KEY`, optional free-tier `GEMINI_FREE_API_KEY` first), read-only `HONEYCOMB_QUERY_KEY` (incident responder), and tool-only `TAVILY_API_KEY` (builder/bug-fixer, never exported to shell). Only `scripts/apply-proposal.sh` mutates GitHub after validating `proposal.json` under a short-lived App token. |
+| **Deterministic control plane** | Cloudflare Worker + D1 owns webhooks, a 15-minute cron, per-subject locks, daily quota, failure backoff (1h, 3h, 24h cap, plus 7d/5-failure hard cap), PR backpressure, and `/admin/pause`. Policy is pure, unit-tested code (`factory/policy/`, `control-plane/src/preflight.ts`). |
+| **Graduated autonomy and governance** | PRs are `autonomy:dark` only when confined to `dark_paths` (or eligible Dependabot bumps when `dark_dependency_bumps: true`); everything else is `autonomy:lit` and waits for human `amigos` approval. `risk:high`, protected paths, and `needs_human` plans hold for `plan:approved`. `request_changes` gets one bounded `revise` attempt. |
+| **Unit economics and model resilience** | Free-tier-first (Actions, Cloudflare, Honeycomb, Gemini), with capped paid overflow under a per-run budget. Tiered routing, fallback chains on daily-quota 429s and stalled streams, `BudgetGuard` soft-nudge + finalization, and `scripts/salvage-run.sh` WIP backups. |
 
 ## System flow
 
@@ -101,8 +101,10 @@ Each row is a failure observed in production and the structural fix it produced;
 ## Repository layout
 
 ```
-factory/           Python harness (guards, tools, policy, schemas)
+factory/           Python harness (guards, tools, policy, schemas, scorers, benchmarks)
 agents/            system prompts
+scorers/           post-run LLM-as-a-judge rubric definitions
+benchmarks/        SHA-pinned replay suites (synthetic CI suite)
 scripts/           apply-proposal.sh and friends (see scripts/README.md)
 smoke/             Playwright smoke test driven by the target profile
 control-plane/     Cloudflare Worker
@@ -117,6 +119,7 @@ factory.config.json, CONTRACTS.md
 - [`docs/SETUP.md`](docs/SETUP.md): onboarding a target, secrets and variables, GitHub App, running wrappers, graduation, pause/resume, Honeycomb board
 - [`CONTRACTS.md`](CONTRACTS.md): schemas, policy rules, labels, telemetry fields, control-plane HTTP
 - [`docs/three-amigos.md`](docs/three-amigos.md): the human/agent boundary and the gates that enforce it
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): SHA-pinned replay suite layout, commands, and isolation guarantees
 - [`control-plane/README.md`](control-plane/README.md): Worker deployment, `GET /status` and dashboard fields
 - [`scripts/README.md`](scripts/README.md): the post-step scripts
 - [`docs/history.md`](docs/history.md): early build and graduation log

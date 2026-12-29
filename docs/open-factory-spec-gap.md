@@ -2,9 +2,9 @@
 
 Comparison of **Open Factory Spec `v0.2.0`** (`../open-factory-spec/SPEC.md`) against this repository (`software-factory`).
 
-- **Date:** 2026-12-26
+- **Date:** 2026-12-26 (status updated 2026-12-29: Phase 1 `#24` Benchmarks + `#25` Scorers landed in `131d404`, `0938ea3`, `01938a9`)
 - **Spec baseline:** Open Factory Spec `v0.2.0` (`../open-factory-spec`)
-- **Repo baseline:** `software-factory` (reference example target: `examples/fantasy-football/`)
+- **Repo baseline:** `software-factory` (example target: `examples/fantasy-football/`)
 
 ---
 
@@ -17,13 +17,13 @@ Before comparing files 1:1, the two designs make four fundamentally different ar
 | **Orchestration** | **LLM-driven Foreman + Blueprint** (`workerRole: foreman` evaluates natural-language `to`/`when` transitions and spawns child workers). | **Deterministic Control Plane** ([`preflight.ts`](../control-plane/src/preflight.ts) + [`webhooks.ts`](../control-plane/src/webhooks.ts)) drives a GitHub-label state machine; phases run linearly in [`run-phases.sh`](../scripts/run-phases.sh). |
 | **Security & Action Boundary** | Workers receive managed `secrets`, `mcpServers`, `cloudProviders` (AWS/GCP IAM federation), and `networkPolicy` directly in their sandboxes. | **Agents propose, pipelines act** ([`CONTRACTS.md`](../CONTRACTS.md#principles)): agents hold zero GitHub/Cloudflare/smoke tokens; only [`apply-proposal.sh`](../scripts/apply-proposal.sh) mutates GitHub after policy checks. |
 | **Scope & Config Split** | One **multi-repo** declarative Factory tree (`factory.yaml` + `workers/`, `runners/`, `automations/`, etc.) portable across runtimes. | **Two-repo split**: factory runtime config ([`factory.config.json`](../factory.config.json)) + single target repo's additive-only [`factory.yml`](../templates/target/factory.yml) (read strictly from default branch). |
-| **Measurement Loop** | Built-in **LLM-as-a-judge Scorers** + **SHA-pinned Benchmarks** to grade runs and A/B test models/harnesses. | **OTel/Honeycomb telemetry + dashboards-as-code** + manual daily audit (`factory-audit`); **no automated quality scoring or benchmark replay**. |
+| **Measurement Loop** | Built-in **LLM-as-a-judge Scorers** + **SHA-pinned Benchmarks** to grade runs and A/B test models/harnesses. | **OTel/Honeycomb telemetry + dashboards-as-code** + daily audit (`factory-audit`), now with Phase 1 **Scorers** (`factory/scorers/`, advisory `enabled: false`) and **Benchmarks** (`factory/benchmarks/`). |
 
 ---
 
 ## 2. Spec-to-Repo Gap Matrix (Open Factory Spec → `software-factory`)
 
-Status legend: **Present** | **Partial** | **Missing**
+Status legend: **Present** | **Implemented (Phase 1)** | **Partial** | **Missing**
 
 | Spec Component | Spec Definition | Current State in `software-factory` | Status | Key Gap |
 |---|---|---|---|---|
@@ -36,8 +36,8 @@ Status legend: **Present** | **Partial** | **Missing**
 | **Custom Webhooks** (`webhooks/<name>.yaml`) | Declarative third-party webhook sources (Sentry, PagerDuty, Vercel, CI) with `authMode` (`token`, `url-token`, `signature`), `signatureScheme`, `secretName`, `deliveryIdHeader` (`../open-factory-spec/docs/webhooks.md`). | Only `POST /webhooks/github` with HMAC verification + D1 delivery dedupe ([`webhooks.ts`](../control-plane/src/webhooks.ts)). | **Missing** | No generic/declarative inbound webhook registry for third-party alerting or external systems (incidents are polled once daily at 06:00 UTC from Honeycomb instead of triggered reactively). |
 | **Runtime Hooks** (`hooks` in `factory.yaml` / `workerDefaults` / `worker.md`) | Ordered, layered hook sources (`format`, `repository`/`path`, `strict`, `onAsk: deny\|fail_run`, `allowDeferred`) where Factory-level hooks append and cannot be removed by workers (`../open-factory-spec/SPEC.md`). | Python Strands hook classes (`ToolGuard`, `OutputGuard`, `BudgetGuard`, `LatencyGuard`, `QuotaGuard`, `EditGuard`, `ReadDedupeGuard`, `ContextGuard`, `PromptStats`) compiled into `factory/guards/`; target `factory.yml` adds regex/glob rules additively. (`.agents/hooks.json` is dev-time only.) | **Partial** | Guards are strong and additive-only (matching the non-removable factory-level invariant), but they are **compiled Python hooks**, not pluggable/declarative hook sources loaded from repos or supporting external formats (`cursor`, etc.) or `onAsk` approval escalation. |
 | **Network Policy** (`networkPolicy: { allowedHosts, deniedHosts }`) | Sandbox-level outbound network egress policy (`{}` denies all non-platform egress) inheritable from factory to worker (`../open-factory-spec/schemas/common.schema.json`). | Application-layer URL/command filtering only: `factory.config.json#allowed_hosts` for `curl`/`wget` regexes in [`tool_guard.py`](../factory/guards/tool_guard.py), `web.allowed_hosts` + private-IP check in `fetch_url`. | **Partial** | **Not enforced at the OS/network/sandbox boundary.** Shell subprocesses (`npm`, `python`, `node`, etc.) inside `shell_in_workspace` or `toolchain.setup` have unrestricted GitHub-runner outbound egress; `fetch_url` is also vulnerable to DNS rebinding ([`HANDOFF.md`](../HANDOFF.md)). |
-| **Scorers** (`scorers/<slug>/scorer.md`) | LLM-as-a-judge rubrics targeting `workers`, `stages`, or `scopeMode: task` with classification `labels` (`0..1`), `passingScore`, `samplingRate`, and independent `scorerDefaults` (`../open-factory-spec/docs/scorers.md`). | **None.** `reviewer` reviews target PRs (part of delivery), and Honeycomb tracks mechanical metrics (`run_ok`, `pr_first_pass`, token usage), not rubric-based quality grading of completed agent transcripts. | **Missing** | **Biggest evaluation gap.** No automated LLM-as-a-judge scoring of completed runs/transcripts, no sampling/trend grading on code quality, test rigor, or agent efficiency, and no automated self-improvement feedback loop. |
-| **Benchmarks** (`benchmarks/<suite-slug>/`) | `suite.yaml` + `tasks/<task-slug>.yaml` pinned to exact 40-char Git SHAs (`startingRepoRefs`), comparing named model/harness `configurations` with a `correctnessScorer` (`../open-factory-spec/docs/benchmarks.md`). | Offline plumbing tests with `FakeModel` ([`test_e2e.py`](../tests/test_e2e.py)) and static turn-1 token ceiling tests ([`test_prompt_budgets.py`](../tests/test_prompt_budgets.py)). Real model changes are validated manually via dry runs and live Honeycomb audits ([`HANDOFF.md`](../HANDOFF.md)). | **Missing** | **Second biggest evaluation gap.** No reproducible replay harness to benchmark prompt edits, model swaps (e.g., `gemini-3.8-flash` vs `gemini-helium` vs `3.5-flash-lite`), or compaction tweaks against historical target-repo tasks before shipping to `main`. |
+| **Scorers** (`scorers/<slug>/scorer.md`) | LLM-as-a-judge rubrics targeting `workers`, `stages`, or `scopeMode: task` with classification `labels` (`0..1`), `passingScore`, `samplingRate`, and independent `scorerDefaults` (`../open-factory-spec/docs/scorers.md`). | [`factory/scorers/`](../factory/scorers/) + [`scorers/`](../scorers/) (`test-quality`, `plan-adherence`, `run-efficiency`), deterministic pre-checks (`no_net_test_deletion`, `plan_file_drift`), `factory.score` OTel event, and `28-scorer-quality` panel ([`CONTRACTS.md`](../CONTRACTS.md#scorers)). | **Implemented (Phase 1)** | Shipped advisory (`scorers.enabled: false` default); remaining owner follow-ups are applying the live Honeycomb board and flipping `enabled: true` when ready. |
+| **Benchmarks** (`benchmarks/<suite-slug>/`) | `suite.yaml` + `tasks/<task-slug>.yaml` pinned to exact 40-char Git SHAs (`startingRepoRefs`), comparing named model/harness `configurations` with a `correctnessScorer` (`../open-factory-spec/docs/benchmarks.md`). | Standalone [`factory/benchmarks/`](../factory/benchmarks/) replay CLI, zero-token isolation, `--baseline` diffing, synthetic CI suite ([`benchmarks/synthetic/`](../benchmarks/synthetic/)), and [`docs/BENCHMARKS.md`](BENCHMARKS.md) ([`CONTRACTS.md`](../CONTRACTS.md#benchmarks)). | **Implemented (Phase 1)** | Synthetic CI suite runs with `--fake-model`; curated target-specific suites and live model comparisons can be added as needed. |
 | **Shared Components & Composition** (`imports/`, `extends`, `bundles`, `routers/`) | Cross-repo component reuse via `imports/<alias>.yaml`, `warp-factory-component-exports.yaml`, `extends`, `bundles`, `@<alias>/<name>` overrides, `settings/*.yaml`, `routers/` (`../open-factory-spec/SPEC.md`). | [`templates/target/`](../templates/target/) starter copy + [`examples/fantasy-football/`](../examples/fantasy-football/) reference overlay. | **Missing** | No versioned component import/inheritance system across multiple factories (largely because this repo is currently a single-deployment factory). |
 
 ---
@@ -59,15 +59,16 @@ Open Factory Spec is intentionally runtime-agnostic and leaves operational gover
 
 ## 4. Prioritized Takeaway: Which Gaps Matter Most Here?
 
-If you want to evolve `software-factory` using `open-factory-spec` as a north star, the gaps split cleanly into **high-value missing capabilities** vs. **intentional architectural differences**:
+### Done (Phase 1, 2026-12-27)
 
-### High-Value Gaps Worth Closing
+1. **Benchmarks (`#24`):** SHA-pinned task replay harness (`factory/benchmarks/`), synthetic CI suite (`benchmarks/synthetic/`), and [`docs/BENCHMARKS.md`](BENCHMARKS.md).
+2. **Scorers (`#25`):** Post-run LLM-as-a-judge rubrics (`factory/scorers/`, `scorers/`), deterministic pre-checks (`no_net_test_deletion`, `plan_file_drift`), secret-scrubbed `transcript.json`/`diff.patch` exports, and `factory.score` OTel event (default `enabled: false`).
 
-1. **Benchmarks (SHA-pinned task replay):** Highest leverage gap. Model migrations (`3.8-flash` → `helium` → `3.5-flash-lite`), prompt trims, and compaction changes currently rely on live trial-and-error and post-hoc Honeycomb audits ([`HANDOFF.md`](../HANDOFF.md)). A lightweight `benchmarks/` suite replaying 5–10 historical issues from a reference target (e.g., `examples/fantasy-football/`) pinned to pre-fix commit SHAs would catch regressions (such as deleted tests or `no_edits_stall`) before merging factory changes.
-2. **Scorers (Post-run LLM-as-a-judge grading):** Adding an asynchronous rubric scorer (running on a cheap/separate model against completed `result.json` + diff + transcript, emitting scores into Honeycomb) would close the gap between *mechanical success* (`stop_reason: end_turn`) and *engineering quality* (e.g., catching weak tests, scope creep, or bad plans — complementing deterministic checks like test-deletion detection).
-3. **Network Egress Sandboxing:** Moving from regex-based `curl`/`wget` filtering in [`tool_guard.py`](../factory/guards/tool_guard.py) to real container/firewall egress enforcement (matching `networkPolicy`) closes the bypass where shell commands/build scripts have unrestricted runner egress.
-4. **Runtime `SKILL.md` Support:** Letting runtime agents load reusable playbooks on demand (e.g., spike research checklist, migration safety, framework-specific debugging) instead of bloating monolithic `agents/<name>/*.md` prompts aligns directly with token-budget goals.
-5. **Generic Inbound Webhooks:** Supporting declarative `webhooks/*.yaml` (e.g., Honeycomb trigger webhook or Sentry/Cloudflare alerts) would let `incident-responder` become event-driven instead of waiting for the 06:00 UTC daily tick.
+### Open Backlog (Phase 2 — independent, parallelizable)
+
+3. **Network Egress Sandboxing (`#26`):** Move from regex-based `curl`/`wget` filtering in [`tool_guard.py`](../factory/guards/tool_guard.py) to OS/netns egress enforcement and pinned-IP dialing in `fetch_url` (closing the DNS-rebinding TOCTOU).
+4. **Runtime `SKILL.md` Support (`#27`):** Let runtime agents load reusable playbooks on demand instead of growing monolithic `agents/<name>/*.md` prompts.
+5. **Generic Inbound Webhooks (`#28`):** Declarative `webhooks/*.yaml` (e.g., Honeycomb/Sentry/Cloudflare alerts) so `incident-responder` becomes event-driven instead of waiting for `06:00` UTC.
 
 ### Intentional Differences (Keep As-Is)
 
