@@ -272,6 +272,97 @@ def test_edit_guard_exempts_spike_labelled_builder(tmp_path: Path, ws: Path, mon
     assert not any(e["guard"] == "edit_guard" for e in res["guard_events"])
 
 
+def test_edit_guard_edit_error_stall_end_to_end(
+    tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (ws / "src.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "bad.py").write_text("y = 2\n", encoding="utf-8")
+    # Succeed on one edit first (self.edited=True), then hit 6 edit_file errors interleaved with read_file.
+    script: list[dict[str, Any]] = [
+        {"tool": "edit_file", "input": {"path": "src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
+    ]
+    for _ in range(6):
+        script.append({"tool": "read_file", "input": {"path": "bad.py", "start_line": 1, "max_lines": 10}})
+        script.append({"tool": "edit_file", "input": {"path": "bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z = 3"}})
+    sp = tmp_path / "script.json"
+    sp.write_text(json.dumps(script), encoding="utf-8")
+    monkeypatch.setenv("FACTORY_FAKE_SCRIPT", str(sp))
+    monkeypatch.setenv("FACTORY_RUN_ID", "r-edit-err-stall")
+
+    i = _inputs(tmp_path)
+    (i / "run.json").write_text(json.dumps({
+        "run_id": "r-edit-err-stall", "agent": "builder", "phase": "implement", "dry_run": True, "issue_number": 5,
+    }))
+    (i / "issue.json").write_text(json.dumps({
+        "number": 5, "title": "t", "body": "b", "labels": [], "comments": [], "authorAssociation": "OWNER",
+    }))
+    out = tmp_path / "out"
+    rc = run_mod.main([
+        "--agent", "builder", "--phase", "implement", "--inputs", str(i), "--out", str(out), "--dry-run", "--fake-model",
+    ])
+    res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert rc == 1 and res["success"] is False
+    assert res["stop_reason"] == "edit_error_stall"
+    assert "edit_guard hard stop" in res["error"]
+    assert "bad.py" in res["error"]
+    rules = [(e["guard"], e["rule"]) for e in res["guard_events"]]
+    assert ("edit_guard", "edit_error_nudge") in rules
+    assert ("edit_guard", "edit_error_hard_stop") in rules
+    assert ("budget_guard", "finalize") not in rules
+
+
+def test_finalize_blocked_edit_file_does_not_trigger_edit_error_stall(
+    tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dataclasses
+
+    (ws / "src.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "bad.py").write_text("y = 2\n", encoding="utf-8")
+    # Succeed on src.py first (avoiding no_edits_stall), then 5 real edit_file errors on bad.py -> hits
+    # limit_turns (6) -> finalize tries edit_file (blocked by finalize_only) -> must NOT escalate to
+    # edit_error_stall; should emit proposal and finish cleanly.
+    script = [
+        {"tool": "edit_file", "input": {"path": "src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
+        *[
+            {"tool": "edit_file", "input": {"path": "bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z"}}
+            for _ in range(6)
+        ],
+    ]
+    sp = tmp_path / "script.json"
+    sp.write_text(json.dumps(script), encoding="utf-8")
+    monkeypatch.setenv("FACTORY_FAKE_SCRIPT", str(sp))
+    monkeypatch.setenv("FACTORY_RUN_ID", "r-fin-no-stall")
+
+    real = run_mod.resolve_run_spec
+
+    def tight(cfg, agent, phase):
+        spec = real(cfg, agent, phase)
+        return dataclasses.replace(
+            spec,
+            limits={"turns": 6},
+            context={**spec.context, "budget_soft_fraction": 5.0},
+        )
+
+    monkeypatch.setattr(run_mod, "resolve_run_spec", tight)
+    i = _inputs(tmp_path)
+    (i / "run.json").write_text(json.dumps({
+        "run_id": "r-fin-no-stall", "agent": "builder", "phase": "implement", "dry_run": True, "issue_number": 5,
+    }))
+    (i / "issue.json").write_text(json.dumps({
+        "number": 5, "title": "t", "body": "b", "labels": [], "comments": [], "authorAssociation": "OWNER",
+    }))
+    out = tmp_path / "out"
+    rc = run_mod.main([
+        "--agent", "builder", "--phase", "implement", "--inputs", str(i), "--out", str(out), "--dry-run", "--fake-model",
+    ])
+    res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+    assert res["stop_reason"] != "edit_error_stall"
+    rules = [(e["guard"], e["rule"]) for e in res["guard_events"]]
+    assert ("edit_guard", "edit_error_hard_stop") not in rules
+    assert ("tool_guard", "finalize_only") in rules
+    assert rc == 0 and res["success"] is True and res["stop_reason"] == "end_turn"
+
+
 # --- tools_for_run unit tests ------------------------------------------------
 
 

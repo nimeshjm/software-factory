@@ -298,3 +298,122 @@ def test_find_triage_refinement_targets_covers_oversize_unsized_invalid_and_skip
         {"number": 20, "reason": "oversize", "labels": ["size:M"]},
         {"number": 21, "reason": "oversize", "labels": ["size:M"]},
     ]
+
+
+def test_empty_epic_without_children_is_stripped_and_held_with_needs_human():
+    allowed = _allowed()
+    open_issues = [
+        {
+            "number": 102,
+            "authorAssociation": "OWNER",
+            "labels": ["feature", "priority:2", "risk:low", "status:backlog"],
+            "body_excerpt": "Parent story referencing existing issues.",
+        }
+    ]
+    proposal = {
+        "issues": [
+            {
+                "number": 102,
+                "labels_add": ["epic"],
+                "labels_remove": ["status:backlog"],
+                "comment": "Tracking #10 and #11.",
+            }
+        ],
+        "new_issues": [],
+        "summary": "marked 102 as epic",
+    }
+    res = normalize_triage(proposal, open_issues, allowed, target_issue=102)
+    upd = res["issues"][0]
+    assert upd["number"] == 102
+    assert upd["labels_add"] == ["needs-human"]
+    assert "epic" not in upd["labels_add"]
+    assert set(upd["labels_remove"]) >= {"status:backlog", "status:plan-review", "status:in-progress", "plan:approved"}
+    assert "Cannot apply epic without creating at least 2 new size:S child issues" in (upd["comment"] or "")
+    assert "Tracking #10 and #11." in (upd["comment"] or "")
+    assert any("stripped epic from #102" in w for w in res["warnings"])
+
+
+def test_epic_with_single_child_or_depth_cap_strips_epic_and_holds():
+    allowed = _allowed()
+    open_issues = [
+        {"number": 60, "authorAssociation": "OWNER", "labels": ["feature", "size:M", "status:backlog"], "body_excerpt": ""},
+        {"number": 61, "authorAssociation": "OWNER", "labels": ["feature", "size:M", "status:backlog"], "body_excerpt": ""},
+    ]
+    res_one = normalize_triage(
+        {
+            "issues": [{"number": 60, "labels_add": ["epic"], "labels_remove": ["status:backlog"], "comment": None}],
+            "new_issues": [{"title": "Only child", "body": "a", "labels": ["size:S"], "parent": 60}],
+            "summary": "one child",
+        },
+        open_issues,
+        allowed,
+    )
+    u60 = res_one["issues"][0]
+    assert u60["labels_add"] == ["needs-human"]
+    assert "epic" not in u60["labels_add"]
+
+    res_depth = normalize_triage(
+        {
+            "issues": [{"number": 61, "labels_add": ["epic"], "labels_remove": ["status:backlog"], "comment": None}],
+            "new_issues": [
+                {"title": "C1", "body": "a", "labels": ["size:S"], "parent": 61},
+                {"title": "C2", "body": "b", "labels": ["size:S"], "parent": 61},
+            ],
+            "summary": "depth 3",
+        },
+        open_issues,
+        allowed,
+        issue_obj={
+            "number": 61,
+            "authorAssociation": "OWNER",
+            "labels": ["feature", "size:M", "status:backlog"],
+            "body": "<!-- factory:split-depth 3 -->",
+        },
+    )
+    u61 = res_depth["issues"][0]
+    assert u61["labels_add"] == ["needs-human"]
+    assert "epic" not in u61["labels_add"]
+    assert "Split depth limit (3)" in (u61["comment"] or "")
+
+
+def test_redundant_epic_on_existing_epic_is_dropped_without_needs_human():
+    allowed = _allowed()
+    open_issues = [
+        {"number": 70, "authorAssociation": "OWNER", "labels": ["epic", "feature", "priority:2"], "body_excerpt": ""},
+    ]
+    res = normalize_triage(
+        {
+            "issues": [{"number": 70, "labels_add": ["epic", "risk:low"], "labels_remove": [], "comment": "Updated risk."}],
+            "new_issues": [],
+            "summary": "existing epic",
+        },
+        open_issues,
+        allowed,
+    )
+    u70 = res["issues"][0]
+    assert u70["labels_add"] == ["risk:low"]
+    assert "needs-human" not in u70["labels_add"]
+    assert res["warnings"] == []
+
+
+def test_find_triage_refinement_targets_flags_empty_epic():
+    allowed = _allowed()
+    open_issues = [
+        {"number": 102, "authorAssociation": "OWNER", "labels": ["feature", "status:backlog"], "body_excerpt": ""},
+        {"number": 103, "authorAssociation": "OWNER", "labels": ["epic", "feature"], "body_excerpt": ""},
+        {"number": 104, "authorAssociation": "OWNER", "labels": ["feature", "size:L"], "body_excerpt": ""},
+    ]
+    targets = find_triage_refinement_targets(
+        {
+            "issues": [
+                {"number": 102, "labels_add": ["epic"], "labels_remove": ["status:backlog"]},
+                {"number": 103, "labels_add": ["epic"], "labels_remove": []},
+                {"number": 104, "labels_add": ["epic", "needs-human"], "labels_remove": []},
+            ],
+            "new_issues": [],
+            "summary": "empty epic",
+        },
+        open_issues,
+        allowed,
+    )
+    assert targets == [{"number": 102, "reason": "empty_epic", "labels": []}]

@@ -164,6 +164,8 @@
     "edit_nudge_fraction": 0.35,
     "edit_read_limit": 12,
     "edit_hard_turn_fraction": 0.6,
+    "edit_error_nudge_limit": 3,
+    "edit_error_hard_limit": 6,
     "inline_context_files": ["conventions.md"],
     "trim_old_results": {
       "preserve_recent": 12,

@@ -115,7 +115,7 @@ apply_triage() {
     [ -n "$w" ] && warn "$w"
   done < <(jq -r '.warnings[]?' "$TMP/triage.json")
 
-  local nnew created=() i title body parent split_depth lbls k out
+  local nnew created=() created_pairs=() seen_pairs=" " i title body parent split_depth lbls k out pair
   nnew="$(jq '.new_issues | length' "$TMP/triage.json")"
   for ((i = 0; i < nnew; i++)); do
     title="$(jq -r ".new_issues[$i].title" "$TMP/triage.json")"
@@ -132,10 +132,33 @@ apply_triage() {
     lbls="$(jq -r ".new_issues[$i].labels[]?" "$TMP/triage.json" | csv)"
     out="$(create_issue "$title" "$TMP/b.md" "$lbls")"
     created+=("${out:-0}")
+    if [ -n "$parent" ] && [[ "$out" =~ ^[0-9]+$ ]] && [ "$out" -gt 0 ] && [ "$out" != "$parent" ]; then
+      pair="${parent}:${out}"
+      case "$seen_pairs" in
+        *" $pair "*) ;;
+        *) seen_pairs="${seen_pairs}${pair} "; created_pairs+=("$pair") ;;
+      esac
+    fi
   done
 
-  local count num add rm comment
+  local count num add rm comment child_count p
   count="$(jq '.issues | length' "$TMP/triage.json")"
+  for ((i = 0; i < count; i++)); do
+    num="$(jq -r ".issues[$i].number" "$TMP/triage.json")"
+    add="$(jq -r ".issues[$i].labels_add[]?" "$TMP/triage.json" | csv)"
+    if [[ ",$add," == *",epic,"* ]]; then
+      child_count=0
+      for p in ${created_pairs[@]+"${created_pairs[@]}"}; do
+        case "$p" in
+          "${num}:"*) child_count=$((child_count + 1)) ;;
+        esac
+      done
+      if [ "$child_count" -lt 2 ]; then
+        die "refusing to apply epic to #$num: only $child_count new child issue(s) created (need >= 2)"
+      fi
+    fi
+  done
+
   for ((i = 0; i < count; i++)); do
     num="$(jq -r ".issues[$i].number" "$TMP/triage.json")"
     add="$(jq -r ".issues[$i].labels_add[]?" "$TMP/triage.json" | csv)"
@@ -184,7 +207,7 @@ apply_plan() {
   footer="$(amigos_footer)"
   if [ "$split_auto" = "true" ]; then
     local parent_depth=0 parent_trusted=false parent_type="" parent_priority="" parent_risk="" parent_security=false
-    local parent_body assoc plabels next_depth nsplit created=() i k title body lbls out created_refs
+    local parent_body assoc plabels next_depth nsplit created=() valid_ids=" " valid_created=0 i k title body lbls out created_refs
     if [ -f "$INPUTS_DIR/issue.json" ]; then
       parent_body="$(jq -r '.body // ""' "$INPUTS_DIR/issue.json")"
       parent_depth="$(printf '%s' "$parent_body" | sed -n 's/.*<!-- *factory:split-depth \([0-9][0-9]*\) *-->.*/\1/p' | head -n1)"
@@ -220,7 +243,16 @@ apply_plan() {
         | unique | .[]' | csv)"
       out="$(create_issue "$title" "$TMP/child.md" "$lbls")"
       created+=("${out:-0}")
+      if [[ "$out" =~ ^[0-9]+$ ]] && [ "$out" -gt 0 ] && [ "$out" != "$ISSUE" ]; then
+        case "$valid_ids" in
+          *" $out "*) ;;
+          *) valid_ids="${valid_ids}${out} "; valid_created=$((valid_created + 1)) ;;
+        esac
+      fi
     done
+    if [ "$valid_created" -lt 2 ]; then
+      die "refusing to apply epic to #$ISSUE: only $valid_created new child issue(s) created (need >= 2)"
+    fi
     created_refs="$(printf '#%s\n' "${created[@]}" | paste -sd, - | sed 's/,/, /g')"
     { printf '%s\n' "$PLAN_MARKER"
       printf '<!-- factory:plan-files {"files":[]} -->\n'

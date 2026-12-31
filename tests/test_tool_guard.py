@@ -330,3 +330,48 @@ def test_honeycomb_guard_cap(ws):
     blocked = _hook(g, "honeycomb_query", query_json="{}")
     assert blocked.startswith("[tool_guard] Blocked honeycomb_cap:")
     assert log.events[-1]["guard"] == "tool_guard" and log.events[-1]["rule"] == "honeycomb_cap"
+
+
+def test_finalize_only_plan_artifact_and_restore(ws):
+    log = GuardLog()
+    g = ToolGuard(log, None, HOSTS)
+    g.set_finalize_tools({"PlanArtifact"})
+
+    for name, inp in (
+        ("read_file", {"path": "src/a.py"}),
+        ("search_files", {"pattern": "foo"}),
+        ("list_files", {"path": "."}),
+    ):
+        blocked = _hook(g, name, **inp)
+        assert blocked.startswith("[tool_guard] Blocked finalize_only:"), (name, blocked)
+        assert "PlanArtifact" in blocked
+        assert log.events[-1]["guard"] == "tool_guard"
+        assert log.events[-1]["rule"] == "finalize_only"
+        assert log.events[-1]["detail"].startswith(f"{name}: ")
+
+    assert _hook(g, "PlanArtifact", plan_md="ok") is False
+
+    g.set_finalize_tools(None)
+    assert _hook(g, "read_file", path="src/a.py") is False
+    assert _hook(g, "search_files", pattern="foo") is False
+    assert _hook(g, "list_files", path=".") is False
+
+
+def test_finalize_only_build_proposal_and_git_commit(ws):
+    log = GuardLog()
+    g = ToolGuard(log, None, HOSTS)
+    g.set_finalize_tools({"BuildProposal", "git_commit"})
+
+    assert _hook(g, "git_commit", message="wip") is False
+    assert _hook(g, "BuildProposal", branch="feat/1-x") is False
+
+    for name, inp in (
+        ("edit_file", {"path": "src/a.py", "command": "create", "file_text": "x"}),
+        ("run_checks", {}),
+    ):
+        blocked = _hook(g, name, **inp)
+        assert blocked.startswith("[tool_guard] Blocked finalize_only:"), (name, blocked)
+        assert "BuildProposal, git_commit" in blocked
+        assert log.events[-1]["guard"] == "tool_guard"
+        assert log.events[-1]["rule"] == "finalize_only"
+

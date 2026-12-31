@@ -254,3 +254,47 @@ def test_triage_refine_sweep_mode_and_nonfatal_exception_fallback(tmp_path, ws, 
     assert ("triage_gate", "oversize_refine", "#77:oversize") in rules
     assert any(g == "triage_gate" and r == "oversize_refine_fallback" for g, r, _ in rules)
     assert prop["issues"][0]["comment"] == "Sweep initial"
+
+
+def test_empty_epic_triage_triggers_refinement_and_mentions_empty_epic(tmp_path, ws, monkeypatch):
+    from factory.fake_model import FakeModel
+
+    captured_prompts: list[str] = []
+    real_stream = FakeModel.stream
+
+    async def capture_stream(self, messages, *a, **k):
+        if messages:
+            captured_prompts.append(str(messages[-1]))
+        async for ev in real_stream(self, messages, *a, **k):
+            yield ev
+
+    monkeypatch.setattr(FakeModel, "stream", capture_stream)
+    script = [
+        {"tool": "TriageProposal", "input": _triage_proposal(
+            issues=[{"number": 102, "labels_add": ["epic"], "labels_remove": ["status:backlog"],
+                     "comment": "Splitting into existing #101, #102, #103"}],
+            new_issues=[],
+        )},
+        {"tool": "TriageProposal", "input": _triage_proposal(
+            issues=[{"number": 102, "labels_add": ["epic"], "labels_remove": ["status:backlog"], "comment": "Split."}],
+            new_issues=_split_children(),
+        )},
+    ]
+    sp = tmp_path / "s.json"
+    sp.write_text(json.dumps(script))
+    monkeypatch.setenv("FACTORY_FAKE_SCRIPT", str(sp))
+    monkeypatch.setenv("FACTORY_RUN_ID", "r-empty-epic")
+
+    out = tmp_path / "out"
+    rc = run_mod.main([
+        "--agent", "triage", "--phase", "triage",
+        "--inputs", str(_triage_inputs(tmp_path)), "--out", str(out), "--dry-run", "--fake-model",
+    ])
+    assert rc == 0
+    res = json.loads((out / "result.json").read_text())
+    prop = json.loads((out / "proposal.json").read_text())
+    assert res["success"] and res["stop_reason"] == "end_turn"
+    assert any(e["guard"] == "triage_gate" and e["rule"] == "oversize_refine" and "#102:empty_epic" in e["detail"]
+               for e in res["guard_events"])
+    assert any("empty_epic" in p for p in captured_prompts)
+    assert len(prop["new_issues"]) == 2

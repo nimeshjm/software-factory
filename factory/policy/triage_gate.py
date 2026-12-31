@@ -234,7 +234,7 @@ def normalize_triage(
             }
 
         if num in rejected_parents:
-            labels_add = _dedupe([x for x in labels_add if not x.startswith("status:")] + ["needs-human"])
+            labels_add = _dedupe([x for x in labels_add if not x.startswith("status:") and x != "epic"] + ["needs-human"])
             labels_remove = _dedupe([x for x in labels_remove if x != "needs-human"] + list(SPLIT_CLEAR_LABELS))
             comment = _append_note(comment, rejected_parents[num])
             return {
@@ -243,6 +243,25 @@ def normalize_triage(
                 "labels_remove": labels_remove,
                 "comment": comment,
             }
+
+        if "epic" in labels_add:
+            if "epic" in cur_labels:
+                labels_add = [x for x in labels_add if x != "epic"]
+            else:
+                labels_add = _dedupe([x for x in labels_add if not x.startswith("status:") and x != "epic"] + ["needs-human"])
+                labels_remove = _dedupe([x for x in labels_remove if x != "needs-human"] + list(SPLIT_CLEAR_LABELS))
+                warnings.append(f"triage: stripped epic from #{num} without >= 2 new child issues; held with needs-human")
+                comment = _append_note(
+                    comment,
+                    "Cannot apply epic without creating at least 2 new size:S child issues; "
+                    "split into 2+ size:S child issues or relabel size:S manually, then remove needs-human.",
+                )
+                return {
+                    "number": num,
+                    "labels_add": labels_add,
+                    "labels_remove": labels_remove,
+                    "comment": comment,
+                }
 
         if "size:S" in labels_add and not (set(labels_add) & OVERSIZE_LABELS):
             for oversize in sorted(OVERSIZE_LABELS):
@@ -364,6 +383,14 @@ def find_triage_refinement_targets(
                 if oversize in cur_labels and oversize not in labels_remove:
                     labels_remove.append(oversize)
         final = (set(cur_labels) - set(labels_remove)) | set(labels_add)
+        if "epic" in labels_add and "epic" not in cur_labels:
+            if SPIKE not in final and "needs-human" not in final:
+                targets_by_num[num] = {
+                    "number": num,
+                    "reason": "empty_epic",
+                    "labels": sorted(set(cur_labels) & OVERSIZE_LABELS),
+                }
+            continue
         if "epic" in final or SPIKE in final or "needs-human" in final:
             continue
         oversize_present = sorted(final & OVERSIZE_LABELS)

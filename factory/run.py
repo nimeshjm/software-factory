@@ -109,7 +109,12 @@ def triage_refinement_prompt(targets: list[dict[str, Any]], max_files: int) -> s
     for t in targets:
         num = t["number"]
         reason = t["reason"]
-        if reason == "invalid_split":
+        if reason == "empty_epic":
+            lines.append(
+                f"- #{num}: added `epic` without proposing at least 2 new child issues in `new_issues` "
+                "(`empty_epic`). Referencing existing issues in a comment does not count."
+            )
+        elif reason == "invalid_split":
             lines.append(f"- #{num}: proposed fewer than 2 child issues (`invalid_split`).")
         elif reason == "oversize":
             lbls = ", ".join(t.get("labels") or []) or "size:M/size:L"
@@ -164,9 +169,18 @@ def _is_max_tokens_error(e: BaseException) -> bool:
     return False
 
 
+def _finalize_allowed_tools(model_cls: type[Any], tool_names: list[str]) -> frozenset[str]:
+    """Tools allowed during a finalize pass: structured output tool, plus git_commit when available."""
+    allowed = {model_cls.__name__}
+    if "git_commit" in tool_names:
+        allowed.add("git_commit")
+    return frozenset(allowed)
+
+
 def _invoke_with_max_tokens_recovery(agent: Any, task: str, spec_limits: dict[str, int], model_cls: type[Any],
                                      quota: QuotaGuard, latency: LatencyGuard, budget: BudgetGuard,
-                                     log: GuardLog) -> Any:
+                                     log: GuardLog, *, tool_guard: ToolGuard | None = None,
+                                     finalize_tools: frozenset[str] | None = None) -> Any:
     """Run primary agent invocation, allowing one bounded recovery turn on MaxTokensReachedException."""
     from strands.types.exceptions import MaxTokensReachedException
 
@@ -181,11 +195,17 @@ def _invoke_with_max_tokens_recovery(agent: Any, task: str, spec_limits: dict[st
         prompt = MAX_TOKENS_FINALIZE_PROMPT if finalize_mode else MAX_TOKENS_RECOVER_PROMPT
         limits = {"turns": 3} if finalize_mode else rem
         log.record("budget_guard", "max_tokens_recover", f"attempt=1;calls={quota.calls}")
+        use_finalize_guard = finalize_mode and tool_guard is not None and finalize_tools is not None
+        if use_finalize_guard:
+            tool_guard.set_finalize_tools(finalize_tools)
         try:
             return agent(prompt, limits=limits, structured_output_model=model_cls)
         except MaxTokensReachedException:
             log.record("budget_guard", "max_tokens_exhausted", f"attempt=1;calls={quota.calls}")
             raise
+        finally:
+            if use_finalize_guard:
+                tool_guard.set_finalize_tools(None)
 
 
 def _no_changes_error(log: GuardLog) -> str:
@@ -417,8 +437,9 @@ def run(args: argparse.Namespace) -> int:
         latency = LatencyGuard(spec.timeout_seconds, log)
         budget = BudgetGuard(spec.limits, spec.max_model_calls, quota, log,
                              soft_fraction=float(spec.context.get("budget_soft_fraction", 0.85)))
+        tool_guard = ToolGuard(log, profile)
         tool_log = ToolCallLog()
-        hooks = [ToolGuard(log, profile), ReadDedupeGuard(log), tool_log, quota, latency, budget, PromptStats(),
+        hooks = [tool_guard, ReadDedupeGuard(log), tool_log, quota, latency, budget, PromptStats(),
                  ContextGuard(int(spec.context.get("tool_result_max_chars", 20000)), log)]
         edit_guard: EditGuard | None = None
         if args.agent in ("builder", "bug-fixer"):
@@ -430,6 +451,8 @@ def run(args: argparse.Namespace) -> int:
                 read_limit=int(spec.context.get("edit_read_limit", 12)),
                 is_spike=(args.agent == "builder" and args.phase == "implement" and "spike" in labels),
                 hard_turn_fraction=float(spec.context.get("edit_hard_turn_fraction", 0.6)),
+                edit_error_nudge_limit=int(spec.context.get("edit_error_nudge_limit", 3)),
+                edit_error_hard_limit=int(spec.context.get("edit_error_hard_limit", 6)),
             )
             hooks.append(edit_guard)
         trace_attrs: dict[str, Any] = {"gen_ai.conversation.id": str(run_id), "factory.run_id": str(run_id), "factory.agent": args.agent,
@@ -470,13 +493,21 @@ def run(args: argparse.Namespace) -> int:
             workspace=workspace_root() if os.environ.get("WORKSPACE") else None,
             skills=skills,
         )
-        res = _invoke_with_max_tokens_recovery(agent, task, spec.limits, model_cls, quota, latency, budget, log)
+        finalize_tools = _finalize_allowed_tools(model_cls, tool_names)
+        res = _invoke_with_max_tokens_recovery(
+            agent, task, spec.limits, model_cls, quota, latency, budget, log,
+            tool_guard=tool_guard, finalize_tools=finalize_tools,
+        )
         if (not (edit_guard is not None and edit_guard.hard_stopped)
                 and needs_finalize(res.stop_reason, res.structured_output is not None, latency.nudged or budget.nudged)):
             first_stop = res.stop_reason
             log.record("budget_guard", "finalize", first_stop)
-            res = agent(FINALIZE_PROMPT, limits={"turns": 3}, structured_output_model=model_cls)
-            if res.structured_output is None and res.stop_reason == "end_turn":
+            tool_guard.set_finalize_tools(finalize_tools)
+            try:
+                res = agent(FINALIZE_PROMPT, limits={"turns": 3}, structured_output_model=model_cls)
+            finally:
+                tool_guard.set_finalize_tools(None)
+            if res.structured_output is None and first_stop != "end_turn":
                 res.stop_reason = first_stop  # keep the original limit value in result.json
 
         if (args.agent in ("builder", "bug-fixer") and args.phase == "plan" and not latency.hard_fired
@@ -560,7 +591,7 @@ def run(args: argparse.Namespace) -> int:
             result.stop_reason = "timeout"
             result.error = "latency_guard hard timeout"
         elif edit_guard is not None and edit_guard.hard_stopped:
-            result.stop_reason = "no_edits_stall"
+            result.stop_reason = edit_guard.hard_stop_kind or "no_edits_stall"
             result.error = f"edit_guard hard stop: {edit_guard.hard_stop_reason}"
         elif res.stop_reason not in ("end_turn", "tool_use"):
             result.error = f"stop_reason={res.stop_reason}"

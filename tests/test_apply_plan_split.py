@@ -185,3 +185,42 @@ def test_apply_plan_split_untrusted_parent_and_unresolved_child_ref(tmp_path):
     assert len(creates) == 2 and all("factory:accepted" not in c for c in creates)
     assert "Depends on (unresolved)" in (stub_dir / "child_301.md").read_text()
     assert "Depends on #301" in (stub_dir / "child_302.md").read_text()
+
+
+def test_apply_plan_split_refuses_epic_when_duplicate_child_id_created(tmp_path):
+    inputs, out, bindir, stub_dir = tmp_path / "inputs", tmp_path / "out", tmp_path / "bin", tmp_path / "stubs"
+    for d in (inputs, out, bindir, stub_dir):
+        d.mkdir()
+    dup_stub = STUB.replace(
+        'printf \'https://github.com/o/r/issues/%s\\n\' "$n"',
+        'printf \'https://github.com/o/r/issues/301\\n\'',
+    )
+    (bindir / "gh").write_text(dup_stub)
+    (bindir / "gh").chmod(0o755)
+    (tmp_path / "next_id").write_text("301\n")
+    (tmp_path / "calls.log").touch()
+    (inputs / "factory.json").write_text(json.dumps({}))
+    (inputs / "issue.json").write_text(json.dumps({
+        "number": 100, "authorAssociation": "OWNER", "labels": ["feature", "priority:2"], "body": "",
+    }))
+    (out / "proposal.json").write_text(json.dumps({
+        "plan_md": "Split", "files": [], "steps": [], "risk_notes": [], "needs_human": False,
+        "split_issues": [
+            {"title": "Slice 1", "body": "a", "labels": ["size:S"]},
+            {"title": "Slice 1", "body": "b", "labels": ["size:S"]},
+        ],
+    }))
+    env = {
+        **os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "STUB_LOG": str(tmp_path / "calls.log"), "STUB_NEXT": str(tmp_path / "next_id"),
+        "STUB_DIR": str(stub_dir), "STUB_COMMENT": str(tmp_path / "plan_comment.md"),
+        "GH_RETRY_BASE": "0", "GH_TOKEN": "x", "TARGET_REPO": "o/r",
+        "OUT_DIR": str(out), "INPUTS_DIR": str(inputs), "WORK_DIR": str(tmp_path / "work"),
+        "RUN_ID": "run-split-dup", "ISSUE": "100",
+    }
+    p = subprocess.run([str(ROOT / "scripts/apply-proposal.sh"), "builder", "plan"], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    assert p.returncode != 0
+    assert "only 1 new child issue(s) created (need >= 2)" in (out / "step-error.txt").read_text()
+    calls = (tmp_path / "calls.log").read_text().splitlines()
+    assert not any(c.startswith("issue edit 100") for c in calls)

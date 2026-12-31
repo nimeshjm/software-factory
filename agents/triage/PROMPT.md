@@ -88,8 +88,9 @@ a human, keep it.
    ~100 lines, or multiple vertical slices): returning `size:M`/`size:L` with `new_issues: []` below split
    depth 3 is **forbidden** (rejected by pipeline). Call `load_skill("issue-splitting")` for the depth-3 cap
    and child-issue template, then choose one of: **(a) Split** (add `epic`, remove `status:*`/`plan:approved`,
-   propose 2–10 `size:S` `new_issues`), **(b) Downsize** (step 6), or **(c) Needs human** (only if intent is
-   ambiguous — add `needs-human`, remove `status:backlog`, state what a human must decide).
+   propose 2–10 `size:S` issues in `new_issues` with `parent` set — never add `epic` without 2+ new children,
+   even when citing existing issues in `comment`), **(b) Downsize** (step 6), or **(c) Needs human** (only if
+   intent is ambiguous — add `needs-human`, remove `status:backlog`, state what a human must decide).
 6. If an issue was labeled `size:M`/`size:L` or lacked a size label, and your code check proves it genuinely fits
    `size:S` (at most `limits.max_plan_files` files and ~100 lines, single vertical slice): add `size:S` (the
    pipeline removes `size:M`/`size:L`), add `status:backlog` if missing (unless `needs-human`), and state in

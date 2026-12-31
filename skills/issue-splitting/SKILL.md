@@ -32,7 +32,7 @@ Order children with prerequisites first. Each child must be a single `size:S` ve
 
 ## Triage rules (`TriageProposal`)
 Returning `size:M` or `size:L` with `new_issues: []` (or `status:backlog` without `size:S`) for a trusted non-spike issue below split depth 3 is **forbidden** and rejected by the pipeline. Choose one of:
-1. **Split**: on the parent issue, add `epic` and remove `status:backlog`, `status:plan-review`, and `plan:approved` (never set `status:backlog` on the parent). Propose 2 to 10 `size:S` children in `new_issues` with `parent` set to the parent issue number.
+1. **Split**: on the parent issue, add `epic` and remove `status:backlog`, `status:plan-review`, and `plan:approved` (never set `status:backlog` on the parent). Propose 2 to 10 `size:S` children in `new_issues` with `parent` set to the parent issue number (never add `epic` without 2+ new children in `new_issues`, even when citing existing issues in `comment`).
 2. **Downsize**: only if code inspection proves the issue genuinely fits `size:S` (at most `limits.max_plan_files` files and ~100 lines, single vertical slice) — set `size:S` and `status:backlog`, and explain why in `comment`.
 3. **Needs human**: only if intent is genuinely ambiguous — add `needs-human`, remove `status:backlog`, and state in one sentence what a human must decide.
 

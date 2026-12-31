@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
@@ -508,12 +509,23 @@ class ToolGuard(HookProvider):
         self.fetches = 0
         self.searches = 0
         self.honeycomb_queries = 0
+        self._finalize_allowed_tools: frozenset[str] | None = None
+
+    def set_finalize_tools(self, allowed: Iterable[str] | None) -> None:
+        """Restrict tool calls to ``allowed`` during finalize mode, or pass None to restore normal rules."""
+        self._finalize_allowed_tools = frozenset(allowed) if allowed is not None else None
 
     def register_hooks(self, registry: HookRegistry, **kwargs) -> None:  # noqa: ANN003
         registry.add_callback(BeforeToolCallEvent, self.before_tool)
 
     def before_tool(self, event: BeforeToolCallEvent) -> None:
         name = event.tool_use.get("name", "")
+        if self._finalize_allowed_tools is not None and name not in self._finalize_allowed_tools:
+            allowed_str = ", ".join(sorted(self._finalize_allowed_tools))
+            detail = f"phase budget is spent; only {allowed_str} allowed during finalize"
+            event.cancel_tool = f"[tool_guard] Blocked finalize_only: {detail}"
+            self.log.record("tool_guard", "finalize_only", f"{name}: {detail}")
+            return
         verdict = evaluate(name, event.tool_use.get("input") or {}, allowed_hosts=self.allowed_hosts,
                            profile=self.profile, rules=self.rules)
         if name == "fetch_url":

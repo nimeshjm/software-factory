@@ -235,3 +235,87 @@ def test_is_max_tokens_error_unwraps_cause_and_precedence_with_timeout(tmp_path,
     ])
     res = json.loads((out / "result.json").read_text())
     assert rc == 1 and res["stop_reason"] == "timeout"
+
+
+def test_max_tokens_finalize_mode_enables_and_resets_tool_guard_even_on_error():
+    from strands.types.exceptions import MaxTokensReachedException
+
+    states: list[frozenset[str] | None] = []
+
+    class RecordingToolGuard:
+        def __init__(self) -> None:
+            self.current: frozenset[str] | None = None
+
+        def set_finalize_tools(self, allowed) -> None:
+            self.current = frozenset(allowed) if allowed is not None else None
+            states.append(self.current)
+
+    class FailingAgent:
+        event_loop_metrics = None
+
+        def __init__(self, tg: RecordingToolGuard) -> None:
+            self.tg = tg
+            self.calls = 0
+
+        def __call__(self, prompt, limits=None, structured_output_model=None):
+            self.calls += 1
+            if self.calls == 1:
+                assert self.tg.current is None
+                raise MaxTokensReachedException("first")
+            assert self.tg.current == frozenset({"BuildProposal", "git_commit"})
+            raise MaxTokensReachedException("second")
+
+    class Stub:
+        hard_fired = False
+        nudged = True
+        capped = False
+        calls = 1
+        max_model_calls = 10
+
+    tg = RecordingToolGuard()
+    log = run_mod.GuardLog()
+    try:
+        run_mod._invoke_with_max_tokens_recovery(
+            FailingAgent(tg), "task", {"turns": 20}, object, Stub(), Stub(), Stub(), log,
+            tool_guard=tg, finalize_tools=frozenset({"BuildProposal", "git_commit"}),
+        )
+        raise AssertionError("expected MaxTokensReachedException")
+    except MaxTokensReachedException:
+        pass
+    assert tg.current is None
+    assert states == [frozenset({"BuildProposal", "git_commit"}), None]
+
+
+def test_max_tokens_non_finalize_mode_does_not_enable_tool_guard():
+    from strands.types.exceptions import MaxTokensReachedException
+
+    calls: list[frozenset[str] | None] = []
+
+    class RecordingToolGuard:
+        def set_finalize_tools(self, allowed) -> None:
+            calls.append(frozenset(allowed) if allowed is not None else None)
+
+    class OkAgent:
+        event_loop_metrics = None
+
+        def __init__(self) -> None:
+            self.n = 0
+
+        def __call__(self, prompt, limits=None, structured_output_model=None):
+            self.n += 1
+            if self.n == 1:
+                raise MaxTokensReachedException("first")
+            return type("R", (), {"stop_reason": "end_turn", "structured_output": object()})()
+
+    class Stub:
+        hard_fired = False
+        nudged = False
+        capped = False
+        calls = 1
+        max_model_calls = 10
+
+    run_mod._invoke_with_max_tokens_recovery(
+        OkAgent(), "task", {"turns": 20}, object, Stub(), Stub(), Stub(), run_mod.GuardLog(),
+        tool_guard=RecordingToolGuard(), finalize_tools=frozenset({"BuildProposal"}),
+    )
+    assert calls == []
