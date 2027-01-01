@@ -99,6 +99,168 @@ gh_repo_arg_ok() {
   [[ "$found" -eq 1 && -n "$target" && "$val" == "$target" ]]
 }
 
+# Fail-closed allowlist for any command mentioning canary-rollout.sh, honeycomb-board.sh, or wrangler.
+# Returns 0 and sets OWNER_GUARD_REASON when force_ask is required, else returns 1.
+check_owner_deploy_guard() {
+  local cmd="$1"
+  local re_target='canary-rollout\.sh|honeycomb-board\.sh|(^|[^A-Za-z0-9_.-])wrangler([^A-Za-z0-9_.-]|@|$)'
+  if ! [[ "$cmd" =~ $re_target ]]; then
+    return 1
+  fi
+
+  # Reject quotes, escapes, substitutions, redirections, pipes, parens, newlines, $, and non-&& ampersands.
+  local re_complex="['\"\\\\\`<>()|\$"$'\r\n'"]"
+  local no_and_and="${cmd//&&/;}"
+  if [[ "$cmd" =~ $re_complex ]] || [[ "$no_and_and" == *"&"* ]]; then
+    OWNER_GUARD_REASON="Owner-only action requires explicit approval: complex shell expression referencing wrangler/canary-rollout.sh/honeycomb-board.sh."
+    return 0
+  fi
+
+  local -a segs=()
+  local -a toks=()
+  local -a rem=()
+  local seg="" idx=0 count=0 t="" j=0 rlen=0 all_ok=0 has_dr=0 p=0
+  local re_env='^(XDG_CONFIG_HOME|NO_COLOR|FORCE_COLOR|CI|TERM|TZ|LANG|LC_[A-Z_]+)=[^[:space:]]*$'
+  local re_canary_bin='^(\./)?scripts/canary-rollout\.sh$'
+  local re_board_bin='^(\./)?scripts/honeycomb-board\.sh$'
+  local re_spec='^[0-9a-fA-F-]+@[0-9]+%?$'
+  local re_word='^[a-z][a-z0-9-]*$'
+  local re_safe_util='^(shellcheck|chmod|ls|wc|head|tail|cat|pytest)$'
+  local re_git_ro='^(status|diff|log|show|add|restore|ls-files)$'
+
+  IFS=';' read -r -a segs <<<"$no_and_and"
+  for seg in "${segs[@]}"; do
+    [ -n "${seg//[[:space:]]/}" ] || continue
+    if ! [[ "$seg" =~ $re_target ]]; then
+      continue
+    fi
+    read -r -a toks <<<"$seg"
+    count=${#toks[@]}
+    idx=0
+    while [ "$idx" -lt "$count" ] && [[ "${toks[$idx]}" =~ $re_env ]]; do
+      idx=$((idx + 1))
+    done
+    if [ "$idx" -ge "$count" ]; then
+      OWNER_GUARD_REASON="Owner-only action requires explicit approval: ${seg}."
+      return 0
+    fi
+    t="${toks[$idx]}"
+
+    # 1. Non-executing file/lint/test utilities referencing the script path
+    if [[ "$t" =~ $re_safe_util ]]; then
+      continue
+    fi
+    if [ "$t" = "rg" ] || [ "$t" = "grep" ]; then
+      all_ok=1
+      for ((j = idx + 1; j < count; j++)); do
+        if [[ "${toks[$j]}" == --pre || "${toks[$j]}" == --pre=* || "${toks[$j]}" == --hostname-bin || "${toks[$j]}" == --hostname-bin=* ]]; then
+          all_ok=0
+          break
+        fi
+      done
+      [ "$all_ok" -eq 1 ] && continue
+      OWNER_GUARD_REASON="Owner-only action requires explicit approval: ${seg}."
+      return 0
+    fi
+
+    # 2. Safe git subcommands (no git -c ... overrides)
+    if [ "$t" = "git" ] && [ $((idx + 1)) -lt "$count" ] && [[ "${toks[$((idx + 1))]}" =~ $re_git_ro ]]; then
+      continue
+    fi
+
+    # 3. canary-rollout.sh --dry-run / --help / -h (exact 2 tokens)
+    if [[ "$t" =~ $re_canary_bin ]]; then
+      if [ $((count - idx)) -eq 2 ]; then
+        case "${toks[$((idx + 1))]}" in
+          --dry-run|-h|--help) continue ;;
+        esac
+      fi
+      OWNER_GUARD_REASON="Owner-only action requires explicit approval: scripts/canary-rollout.sh without --dry-run."
+      return 0
+    fi
+
+    # 4. honeycomb-board.sh with --dry-run (only --dry-run / --triggers allowed)
+    if [[ "$t" =~ $re_board_bin ]]; then
+      has_dr=0
+      all_ok=1
+      for ((j = idx + 1; j < count; j++)); do
+        case "${toks[$j]}" in
+          --dry-run) has_dr=1 ;;
+          --triggers) ;;
+          *) all_ok=0; break ;;
+        esac
+      done
+      if [ "$all_ok" -eq 1 ] && [ "$has_dr" -eq 1 ]; then
+        continue
+      fi
+      OWNER_GUARD_REASON="Owner-only action requires explicit approval: scripts/honeycomb-board.sh without --dry-run."
+      return 0
+    fi
+
+    # 5. wrangler (optional: npx [--no-install]) read-only info or exact --dry-run shapes
+    if [ "$t" = "npx" ]; then
+      idx=$((idx + 1))
+      if [ "$idx" -lt "$count" ] && [ "${toks[$idx]}" = "--no-install" ]; then
+        idx=$((idx + 1))
+      fi
+      if [ "$idx" -ge "$count" ]; then
+        OWNER_GUARD_REASON="Owner-only action requires explicit approval: wrangler deploy/versions without --dry-run."
+        return 0
+      fi
+      t="${toks[$idx]}"
+    fi
+
+    if [ "$t" = "wrangler" ]; then
+      rem=()
+      for ((j = idx + 1; j < count; j++)); do
+        rem+=("${toks[$j]}")
+      done
+      rlen=${#rem[@]}
+      if [ "$rlen" -eq 1 ]; then
+        case "${rem[0]}" in
+          --version|-v|--help|-h) continue ;;
+        esac
+      fi
+      if [ "$rlen" -ge 1 ] && { [ "${rem[$((rlen - 1))]}" = "--help" ] || [ "${rem[$((rlen - 1))]}" = "-h" ]; }; then
+        all_ok=1
+        for ((j = 0; j < rlen - 1; j++)); do
+          if ! [[ "${rem[$j]}" =~ $re_word ]]; then
+            all_ok=0
+            break
+          fi
+        done
+        [ "$all_ok" -eq 1 ] && continue
+      fi
+
+      p=0
+      if [ "$rlen" -ge 2 ] && { [ "${rem[0]}" = "-c" ] || [ "${rem[0]}" = "--config" ]; } && [[ "${rem[1]}" != -* ]]; then
+        p=2
+      fi
+      if [ $((rlen - p)) -eq 2 ] && [ "${rem[$p]}" = "deploy" ] && [ "${rem[$((p + 1))]}" = "--dry-run" ]; then
+        continue
+      fi
+      if [ $((rlen - p)) -eq 3 ] && [ "${rem[$p]}" = "versions" ] && [ "${rem[$((p + 1))]}" = "upload" ] && [ "${rem[$((p + 2))]}" = "--dry-run" ]; then
+        continue
+      fi
+      if [ $((rlen - p)) -ge 4 ] && [ "${rem[$p]}" = "versions" ] && [ "${rem[$((p + 1))]}" = "deploy" ] && [ "${rem[$((rlen - 1))]}" = "--dry-run" ]; then
+        all_ok=1
+        for ((j = p + 2; j < rlen - 1; j++)); do
+          if ! [[ "${rem[$j]}" =~ $re_spec ]]; then
+            all_ok=0
+            break
+          fi
+        done
+        [ "$all_ok" -eq 1 ] && continue
+      fi
+    fi
+
+    OWNER_GUARD_REASON="Owner-only action requires explicit approval: ${seg}."
+    return 0
+  done
+
+  return 1
+}
+
 case "$tool" in
   read_file)
     path="$(jq -r '.toolCall.args.Path // ""' <<<"$payload")"
@@ -128,9 +290,6 @@ case "$tool" in
 
     re_gh_secret="${cmd_pos}gh[[:space:]]+secret${end_tok}"
     re_apply="${cmd_pos}((bash|sh)[[:space:]]+)?(\./)?scripts/apply-proposal\.sh${end_tok}"
-    re_wrangler="${cmd_pos}(npx[[:space:]]+)?wrangler[[:space:]]+deploy${end_tok}"
-    re_honeycomb="${cmd_pos}((bash|sh)[[:space:]]+)?(\./)?scripts/honeycomb-board\.sh${end_tok}"
-    re_dry_run='(^|[[:space:]])--dry-run([[:space:];&|)]|$)'
     re_admin='/admin/(pause|resume)([[:space:]"'"'"'?&#/;\)]|$)'
 
     if [[ "$cmd" =~ $re_gh_secret ]]; then
@@ -139,11 +298,9 @@ case "$tool" in
     if [[ "$cmd" =~ $re_apply ]]; then
       force_ask "Owner-only action requires explicit approval: scripts/apply-proposal.sh."
     fi
-    if [[ "$cmd" =~ $re_wrangler ]] && [[ ! "$cmd" =~ $re_dry_run ]]; then
-      force_ask "Owner-only action requires explicit approval: wrangler deploy without --dry-run."
-    fi
-    if [[ "$cmd" =~ $re_honeycomb ]] && [[ ! "$cmd" =~ $re_dry_run ]]; then
-      force_ask "Owner-only action requires explicit approval: scripts/honeycomb-board.sh without --dry-run."
+    OWNER_GUARD_REASON=""
+    if check_owner_deploy_guard "$cmd"; then
+      force_ask "$OWNER_GUARD_REASON"
     fi
     if [[ "$cmd" =~ $re_admin ]]; then
       force_ask "Owner-only action requires explicit approval: control-plane /admin/pause or /admin/resume."

@@ -139,14 +139,15 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: scripts/preflight-labels.sh
 
-  # Deploys the control-plane Worker on a push to main that changes control-plane/** or this workflow,
-  # once its tests and lint pass. Other pushes skip the deploy (the Worker reads nothing outside control-plane/).
-  # Needs repo secrets CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, D1: Edit) and CLOUDFLARE_ACCOUNT_ID;
-  # until they exist the job logs a warning and does nothing.
+  # Deploys the control-plane Worker on a push to main that changes control-plane/**, this workflow,
+  # or scripts/canary-rollout.sh, once its tests and lint pass. Other pushes skip the deploy.
+  # Needs repo secrets CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, D1: Edit), CLOUDFLARE_ACCOUNT_ID,
+  # and HONEYCOMB_QUERY_KEY (read-only SLO gate) plus repo var FACTORY_URL.
   deploy-control-plane:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [control-plane, lint]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: deploy-control-plane
       cancel-in-progress: false
@@ -166,8 +167,8 @@ jobs:
           elif [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
               || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "No usable previous commit; deploying"
-          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- control-plane .github/workflows/ci.yml; then
-            echo "No change under control-plane/ or ci.yml since $BEFORE; skipping control-plane deploy"
+          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- control-plane .github/workflows/ci.yml scripts/canary-rollout.sh; then
+            echo "No change under control-plane/, ci.yml, or canary-rollout.sh since $BEFORE; skipping control-plane deploy"
             ready=false
           fi
           echo "ready=$ready" >>"$GITHUB_OUTPUT"
@@ -175,9 +176,19 @@ jobs:
         if: steps.check.outputs.ready == 'true'
         with:
           node-version: 24
+      - uses: astral-sh/setup-uv@v6
+        if: steps.check.outputs.ready == 'true'
+      - run: uv sync --frozen
+        if: steps.check.outputs.ready == 'true'
       - run: npm ci
         if: steps.check.outputs.ready == 'true'
         working-directory: control-plane
+      - name: Install smoke dependencies
+        if: steps.check.outputs.ready == 'true'
+        working-directory: smoke
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       - name: Apply D1 migrations (remote)
         if: steps.check.outputs.ready == 'true'
         working-directory: control-plane
@@ -185,11 +196,30 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      - name: Deploy Worker
+      - name: Canary rollout Worker
         if: steps.check.outputs.ready == 'true'
-        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
-        with:
-          workingDirectory: control-plane
-          command: deploy
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: scripts/canary-rollout.sh
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FACTORY_URL: ${{ vars.FACTORY_URL }}
+          HONEYCOMB_QUERY_KEY: ${{ secrets.HONEYCOMB_QUERY_KEY }}
+          CANARY_COMMIT_SHA: ${{ github.sha }}
+          CANARY_REPORT_FILE: ${{ runner.temp }}/canary-report.json
+      - name: Summarize canary rollout
+        if: always() && steps.check.outputs.ready == 'true'
+        env:
+          REPORT: ${{ runner.temp }}/canary-report.json
+        run: |
+          if [ ! -s "$REPORT" ]; then
+            echo "### Canary rollout: no report written" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "### Canary rollout"
+            jq -r '"- Status: `\(.status)`\n- Commit: `\(.commit_sha)`\n- Previous version: `\(.previous_version_id // "none")`\n- Candidate version: `\(.new_version_id // "none")`\n- Rolled back: `\(.rolled_back)`\n- Failure: `\(.failure_reason // "none")`"' "$REPORT"
+            echo ""
+            echo "| Stage | Deploy | Smoke | SLO | Status | Errors |"
+            echo "|---|---|---|---|---|---|"
+            jq -r '.stages[]? | "| \(.percentage)% | \(.deploy) | \(.smoke) | \(.slo) | \(.status) | \(.error_count)/\(.total_events) |"' "$REPORT"
+          } >>"$GITHUB_STEP_SUMMARY"
