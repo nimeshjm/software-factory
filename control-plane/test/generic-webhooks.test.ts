@@ -43,6 +43,7 @@ interface RunDbRow {
   workflow_run_url: string | null;
   paid_cost_usd?: number;
   paid_reserved_usd?: number;
+  head_sha?: string | null;
 }
 
 interface WebhookPayloadRow {
@@ -112,7 +113,7 @@ class MemoryD1 {
           return { meta: { changes } };
         }
         if (sql.startsWith("INSERT INTO runs")) {
-          const [id, agent, phase, subject, trigger, issue_number, pr_number, dispatched_at, reserved_calls] = a as [
+          const [id, agent, phase, subject, trigger, issue_number, pr_number, dispatched_at, reserved_calls, head_sha] = a as [
             string,
             string,
             string | null,
@@ -122,6 +123,7 @@ class MemoryD1 {
             number | null,
             string,
             number,
+            string | null | undefined,
           ];
           if (db.runs.has(id)) throw new Error("UNIQUE constraint failed: runs.id");
           db.runs.set(id, {
@@ -140,6 +142,7 @@ class MemoryD1 {
             model_calls: 0,
             reserved_calls,
             workflow_run_url: null,
+            head_sha: head_sha ?? null,
           });
           return { meta: { changes: 1 } };
         }
@@ -215,7 +218,7 @@ class MemoryD1 {
           );
           return { results: results as T[] };
         }
-        if (sql.startsWith("SELECT status, finished_at FROM runs WHERE agent = ? AND subject = ?")) {
+        if (sql.startsWith("SELECT status, finished_at") && sql.includes("FROM runs WHERE agent = ? AND subject = ?")) {
           const [agent, subject] = a as [string, string];
           const excludeDispatchFailed = sql.includes("stop_reason != 'dispatch_failed'");
           const results = [...db.runs.values()]
@@ -233,7 +236,10 @@ class MemoryD1 {
           const results = [...db.runs.values()].filter((r) => r.status === "dispatched" || r.status === "started");
           return { results: results as T[] };
         }
-        if (sql.startsWith("SELECT agent, subject, dispatched_at, status, stop_reason FROM runs WHERE dispatched_at >=")) {
+        if (
+          sql.startsWith("SELECT agent, subject, dispatched_at, status, stop_reason FROM runs WHERE dispatched_at >=") ||
+          sql.startsWith("SELECT agent, subject, pr_number, dispatched_at, finished_at, status, stop_reason, head_sha FROM runs WHERE dispatched_at >=")
+        ) {
           const since = a[0] as string;
           const results = [...db.runs.values()].filter((r) => r.dispatched_at >= since);
           return { results: results as T[] };

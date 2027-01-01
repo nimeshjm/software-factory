@@ -16,6 +16,9 @@ export interface RecentRun {
   status: string;
   /** The finished run's stop_reason (null until it reports). */
   stopReason?: string | null;
+  prNumber?: number | null;
+  finishedAt?: string | null;
+  headSha?: string | null;
 }
 export interface PRInfo {
   number: number;
@@ -23,6 +26,9 @@ export interface PRInfo {
   body: string | null;
   author: string;
   labels?: string[];
+  headSha?: string | null;
+  isDraft?: boolean;
+  updatedAt?: string | null;
 }
 export interface IssueInfo {
   number: number;
@@ -56,7 +62,7 @@ export interface DispatchInputs {
   dry_run: string;
 }
 export type Decision =
-  | { kind: "dispatch"; agent: string; subject: string; inputs: DispatchInputs; reservedCalls: number }
+  | { kind: "dispatch"; agent: string; subject: string; inputs: DispatchInputs; reservedCalls: number; headSha?: string | null }
   | { kind: "mark_lost"; runId: string }
   | { kind: "close_epic"; epic: number; closedChildren: number[] }
   | { kind: "skip"; agent: string; reason: string };
@@ -135,6 +141,125 @@ export function closableEpics(
 export const OVERLOAD_WINDOW_MS = 26 * 3600_000;
 export const OVERLOAD_RETRY_MIN = 60;
 export const OVERLOAD_RETRY_CAP = 3;
+export const REVIEW_RECOVERY_GRACE_MIN = 10;
+export const REVIEW_RECOVERY_WINDOW_MS = 26 * 3600_000;
+export const REVIEW_DISPATCH_FAIL_CAP = 3;
+
+export interface PendingReview {
+  number: number;
+  headSha: string;
+}
+
+/**
+ * Pure: open non-draft PRs with a non-empty headSha that have no non-dispatch_failed reviewer run matching
+ * that headSha (at most once per headSha, after REVIEW_RECOVERY_GRACE_MIN from updatedAt and triggering run;
+ * dispatch_failed attempts for the same PR + headSha back off 60m/180m and stop at REVIEW_DISPATCH_FAIL_CAP):
+ *   (a) SHA changed since the last recorded review (non-needs-human PRs, or merge:blocked even with needs-human);
+ *   (b) non-needs-human revise:attempted factory PR with a successful builder/bug-fixer revise:<N> run in 26h and no later reviewer run;
+ *   (c) non-needs-human factory PR with a successful builder/bug-fixer issue:<N> run in 26h and no later reviewer run.
+ * Lowest PR number first.
+ */
+export function pendingReviews(state: Pick<TickState, "openPRs" | "recentRuns">, now: Date): PendingReview[] {
+  const out: PendingReview[] = [];
+  const nowMs = now.getTime();
+  const graceMs = REVIEW_RECOVERY_GRACE_MIN * 60_000;
+  const allRuns = state.recentRuns ?? [];
+
+  for (const p of state.openPRs) {
+    if (p.isDraft || !p.headSha) continue;
+    const labels = p.labels ?? [];
+    const hasNeedsHuman = labels.includes("needs-human");
+    const isMergeBlocked = labels.includes("merge:blocked");
+    if (hasNeedsHuman && !isMergeBlocked) continue;
+
+    const reviewRuns = allRuns
+      .filter(
+        (r) =>
+          r.agent === "reviewer" &&
+          r.stopReason !== "dispatch_failed" &&
+          (r.subject === `pr:${p.number}` || r.prNumber === p.number),
+      )
+      .sort((a, b) => Date.parse(a.dispatchedAt) - Date.parse(b.dispatchedAt));
+
+    if (reviewRuns.some((r) => r.status === "dispatched" || r.status === "started")) continue;
+    if (reviewRuns.some((r) => r.headSha === p.headSha)) continue;
+
+    // Bound dispatch_failed retries so persistent dispatch errors cannot alert-storm or starve other PRs.
+    const dispatchFailures = allRuns
+      .filter(
+        (r) =>
+          r.agent === "reviewer" &&
+          r.stopReason === "dispatch_failed" &&
+          (r.subject === `pr:${p.number}` || r.prNumber === p.number) &&
+          r.headSha === p.headSha &&
+          nowMs - Date.parse(r.dispatchedAt) < REVIEW_RECOVERY_WINDOW_MS,
+      )
+      .sort((a, b) => Date.parse(a.dispatchedAt) - Date.parse(b.dispatchedAt));
+    if (dispatchFailures.length >= REVIEW_DISPATCH_FAIL_CAP) continue;
+    if (dispatchFailures.length > 0) {
+      const lastFail = dispatchFailures[dispatchFailures.length - 1];
+      const waitMin = dispatchFailures.length === 1 ? 60 : 180;
+      if (nowMs - Date.parse(lastFail.finishedAt ?? lastFail.dispatchedAt) < waitMin * 60_000) continue;
+    }
+
+    const updatedMs = p.updatedAt ? Date.parse(p.updatedAt) : NaN;
+    if (Number.isFinite(updatedMs) && nowMs - updatedMs < graceMs) continue;
+
+    // Rule A: SHA changed since the last recorded review.
+    const lastReview = reviewRuns[reviewRuns.length - 1];
+    if (lastReview?.headSha && lastReview.headSha !== p.headSha) {
+      if (!Number.isFinite(updatedMs) && nowMs - Date.parse(lastReview.finishedAt ?? lastReview.dispatchedAt) < graceMs) continue;
+      out.push({ number: p.number, headSha: p.headSha });
+      continue;
+    }
+
+    if (hasNeedsHuman) continue;
+    const issue = factoryHeadIssue(p.headRef);
+    if (issue === null || !p.author.endsWith("[bot]")) continue;
+
+    // Rule B: post-revise factory PR with no subsequent review.
+    if (labels.includes("revise:attempted")) {
+      const reviseRuns = allRuns
+        .filter(
+          (r) =>
+            (r.agent === "builder" || r.agent === "bug-fixer") &&
+            r.subject === `revise:${issue}` &&
+            r.status === "success" &&
+            nowMs - Date.parse(r.dispatchedAt) < REVIEW_RECOVERY_WINDOW_MS,
+        )
+        .sort((a, b) => Date.parse(a.dispatchedAt) - Date.parse(b.dispatchedAt));
+      const lastRevise = reviseRuns[reviseRuns.length - 1];
+      if (
+        lastRevise &&
+        nowMs - Date.parse(lastRevise.finishedAt ?? lastRevise.dispatchedAt) >= graceMs &&
+        !reviewRuns.some((r) => Date.parse(r.dispatchedAt) >= Date.parse(lastRevise.dispatchedAt))
+      ) {
+        out.push({ number: p.number, headSha: p.headSha });
+        continue;
+      }
+    }
+
+    // Rule C: post-implement factory PR with no subsequent review.
+    const implRuns = allRuns
+      .filter(
+        (r) =>
+          (r.agent === "builder" || r.agent === "bug-fixer") &&
+          r.subject === `issue:${issue}` &&
+          r.status === "success" &&
+          nowMs - Date.parse(r.dispatchedAt) < REVIEW_RECOVERY_WINDOW_MS,
+      )
+      .sort((a, b) => Date.parse(a.dispatchedAt) - Date.parse(b.dispatchedAt));
+    const lastImpl = implRuns[implRuns.length - 1];
+    if (
+      lastImpl &&
+      nowMs - Date.parse(lastImpl.finishedAt ?? lastImpl.dispatchedAt) >= graceMs &&
+      !reviewRuns.some((r) => Date.parse(r.dispatchedAt) >= Date.parse(lastImpl.dispatchedAt))
+    ) {
+      out.push({ number: p.number, headSha: p.headSha });
+    }
+  }
+  return out.sort((a, b) => a.number - b.number);
+}
 
 /**
  * Pure: open PRs (not needs-human) whose latest reviewer run (subject `pr:N`) failed with stop_reason
@@ -440,7 +565,14 @@ export function planTick(state: TickState, now: Date): Decision[] {
     decisions.push({ kind: "close_epic", epic: c.epic, closedChildren: c.closedChildren });
   }
 
-  const dispatch = (agent: string, subject: string, issue: number | null, pr: number | null, phase: string): boolean => {
+  const dispatch = (
+    agent: string,
+    subject: string,
+    issue: number | null,
+    pr: number | null,
+    phase: string,
+    headSha: string | null = null,
+  ): boolean => {
     if (busy.has(agent)) {
       decisions.push({ kind: "skip", agent, reason: "in_flight" });
       return false;
@@ -465,6 +597,7 @@ export function planTick(state: TickState, now: Date): Decision[] {
       agent,
       subject,
       reservedCalls: spec.maxModelCalls,
+      ...(headSha ? { headSha } : {}),
       inputs: {
         run_id: makeRunId(agent, subject, now),
         issue: issue === null ? "" : String(issue),
@@ -488,24 +621,46 @@ export function planTick(state: TickState, now: Date): Decision[] {
     }
   }
 
-  // reviewer: hourly for Dependabot PRs
-  // The reviewer needs a concrete PR: without one it reviews nothing and still spends its model calls.
-  // Oldest (lowest number) first; the subject stays "dependabot" so the cadence and lock are per loop, not per PR.
-  // needs-human marks a PR the pipeline could not handle (for example a broken lockfile); leave it to the owner.
-  const dependabotPRs = state.openPRs
-    .filter((p) => isDependabot(p.author) && !(p.labels ?? []).includes("needs-human"))
-    .map((p) => p.number);
-  if (dependabotPRs.length) {
-    const last = recent
-      .filter((r) => r.agent === "reviewer" && r.subject === "dependabot")
-      .map((r) => Date.parse(r.dispatchedAt))
-      .reduce((a, b) => Math.max(a, b), 0);
-    if (nowMs - last >= 50 * 60_000) dispatch("reviewer", "dependabot", null, Math.min(...dependabotPRs), "review");
+  // reviewer: at most one reviewer decision per tick, in priority order:
+  // 1) pendingReviews (unreviewed new head / post-revise / post-implement missed by webhooks)
+  // 2) overloadedReviews (retry a factory-PR review that stopped model_overloaded)
+  // 3) hourly Dependabot sweep (oldest open without needs-human)
+  const prByNumber = new Map(state.openPRs.map((p) => [p.number, p]));
+  let reviewerTried = false;
+
+  const pending = pendingReviews(state, now);
+  if (pending.length) {
+    reviewerTried = true;
+    dispatch("reviewer", `pr:${pending[0].number}`, null, pending[0].number, "review", pending[0].headSha);
   }
 
-  // reviewer: retry a factory-PR review that stopped model_overloaded (webhooks would not re-send it)
-  const overloaded = overloadedReviews(state, now);
-  if (overloaded.length) dispatch("reviewer", `pr:${overloaded[0]}`, null, overloaded[0], "review");
+  if (!reviewerTried) {
+    const overloaded = overloadedReviews(state, now);
+    if (overloaded.length) {
+      reviewerTried = true;
+      const prNum = overloaded[0];
+      dispatch("reviewer", `pr:${prNum}`, null, prNum, "review", prByNumber.get(prNum)?.headSha ?? null);
+    }
+  }
+
+  if (!reviewerTried) {
+    // The reviewer needs a concrete PR: without one it reviews nothing and still spends its model calls.
+    // Oldest (lowest number) first; the subject stays "dependabot" so the cadence and lock are per loop, not per PR.
+    // needs-human marks a PR the pipeline could not handle (for example a broken lockfile); leave it to the owner.
+    const dependabotPRs = state.openPRs
+      .filter((p) => isDependabot(p.author) && !(p.labels ?? []).includes("needs-human"))
+      .map((p) => p.number);
+    if (dependabotPRs.length) {
+      const last = recent
+        .filter((r) => r.agent === "reviewer" && r.subject === "dependabot")
+        .map((r) => Date.parse(r.dispatchedAt))
+        .reduce((a, b) => Math.max(a, b), 0);
+      if (nowMs - last >= 50 * 60_000) {
+        const prNum = Math.min(...dependabotPRs);
+        dispatch("reviewer", "dependabot", null, prNum, "review", prByNumber.get(prNum)?.headSha ?? null);
+      }
+    }
+  }
 
   // triage sweep and size:S refinement
   const triages = triageCandidates(state, now);

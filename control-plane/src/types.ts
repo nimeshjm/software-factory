@@ -63,4 +63,6 @@ export interface RunRow {
   /** Estimated paid-key spend reported at finished, and the allowance handed out at started (migration 0003). */
   paid_cost_usd?: number;
   paid_reserved_usd?: number;
+  /** PR head commit SHA recorded at dispatch time for reviewer runs (migration 0005). */
+  head_sha?: string | null;
 }

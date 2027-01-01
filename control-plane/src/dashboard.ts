@@ -247,7 +247,16 @@ function toIssueInfo(i: GhIssue): IssueInfo {
   return { number: i.number, labels: i.labels, authorAssociation: i.authorAssociation, body: i.body };
 }
 function toPRInfo(p: GhPR): PRInfo {
-  return { number: p.number, headRef: p.headRef, body: p.body, author: p.author, labels: p.labels };
+  return {
+    number: p.number,
+    headRef: p.headRef,
+    headSha: p.headSha ?? null,
+    body: p.body,
+    author: p.author,
+    labels: p.labels,
+    isDraft: p.isDraft,
+    updatedAt: p.updatedAt ?? null,
+  };
 }
 
 function runIssue(r: RunRow): number | null {

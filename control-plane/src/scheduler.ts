@@ -16,7 +16,11 @@ export async function loadTickState(env: Env, now: Date): Promise<TickState> {
   const since = new Date(now.getTime() - HARD_FAILURE_WINDOW_MS).toISOString();
   const [inflight, recent] = await Promise.all([
     env.DB.prepare("SELECT id, agent, subject, dispatched_at, reserved_calls FROM runs WHERE status IN ('dispatched','started')").all<RunRow>(),
-    env.DB.prepare("SELECT agent, subject, dispatched_at, status, stop_reason FROM runs WHERE dispatched_at >= ?").bind(since).all<RunRow>(),
+    env.DB.prepare(
+      "SELECT agent, subject, pr_number, dispatched_at, finished_at, status, stop_reason, head_sha FROM runs WHERE dispatched_at >= ?",
+    )
+      .bind(since)
+      .all<RunRow>(),
   ]);
   const base: TickState = {
     paused,
@@ -29,7 +33,16 @@ export async function loadTickState(env: Env, now: Date): Promise<TickState> {
       timeoutMinutes: agentSpec(r.agent).timeoutMinutes,
       reservedCalls: r.reserved_calls,
     })),
-    recentRuns: (recent.results ?? []).map((r) => ({ agent: r.agent, subject: r.subject, dispatchedAt: r.dispatched_at, status: r.status, stopReason: r.stop_reason ?? null })),
+    recentRuns: (recent.results ?? []).map((r) => ({
+      agent: r.agent,
+      subject: r.subject,
+      prNumber: r.pr_number ?? null,
+      dispatchedAt: r.dispatched_at,
+      finishedAt: r.finished_at ?? null,
+      status: r.status,
+      stopReason: r.stop_reason ?? null,
+      headSha: r.head_sha ?? null,
+    })),
     openPRs: [],
     openIssues: [],
     agentSpecs: AGENT_SPECS,
@@ -40,7 +53,16 @@ export async function loadTickState(env: Env, now: Date): Promise<TickState> {
   if (paused) return base; // skip GitHub calls entirely while paused
   // 2 list calls (plus token caching) keeps the tick well under 50 subrequests.
   const [prs, issues] = await Promise.all([listOpenPRs(env, env.TARGET_REPO), listIssues(env, env.TARGET_REPO, { state: "open" })]);
-  base.openPRs = prs.map((p) => ({ number: p.number, headRef: p.headRef, body: p.body, author: p.author, labels: p.labels }));
+  base.openPRs = prs.map((p) => ({
+    number: p.number,
+    headRef: p.headRef,
+    headSha: p.headSha ?? null,
+    body: p.body,
+    author: p.author,
+    labels: p.labels,
+    isDraft: p.isDraft,
+    updatedAt: p.updatedAt ?? null,
+  }));
   base.openIssues = issues.map((i) => ({ number: i.number, labels: i.labels, authorAssociation: i.authorAssociation, body: i.body }));
   base.unlabeledIssues = issues.filter((i) => i.labels.length === 0).map((i) => i.number);
   if (epicsWithoutOpenChildren(base.openIssues).length > 0) {
@@ -83,7 +105,12 @@ export async function runTick(env: Env, ctx: ExecutionContext, now: Date = new D
           void sendEvent(env, { name: "epic.closed", epic_number: d.epic, trigger: "cron", closed_children: d.closedChildren }, ctx);
         }
       } else if (d.kind === "dispatch") {
-        const r = await dispatchRun(env, { agent: d.agent, subject: d.subject, inputs: d.inputs, reservedCalls: d.reservedCalls, trigger: "cron" }, ctx, now);
+        const r = await dispatchRun(
+          env,
+          { agent: d.agent, subject: d.subject, inputs: d.inputs, reservedCalls: d.reservedCalls, trigger: "cron", headSha: d.headSha ?? null },
+          ctx,
+          now,
+        );
         outcome = { ...outcome, ok: r.ok, ...(r.ok ? {} : { reason: r.reason }) };
       }
       results.push(outcome);

@@ -83,6 +83,11 @@ export interface Intent {
   phase: string;
   issue: string;
   pr: string;
+  headSha?: string;
+}
+
+function nonEmptyStr(v: unknown): string | undefined {
+  return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
 export interface DeployTrigger {
@@ -100,18 +105,23 @@ export function mapEvent(event: string, payload: any, targetRepo: string, deploy
   }
   if (event === "pull_request" && (action === "opened" || action === "synchronize") && payload.pull_request?.number) {
     const n = payload.pull_request.number;
-    return [{ agent: "reviewer", subject: `pr:${n}`, phase: "review", issue: "", pr: String(n) }];
+    const headSha = nonEmptyStr(payload.pull_request?.head?.sha);
+    return [{ agent: "reviewer", subject: `pr:${n}`, phase: "review", issue: "", pr: String(n), ...(headSha ? { headSha } : {}) }];
   }
   // A human approval is what makes a lit PR mergeable; nothing else re-runs the reviewer after it.
   // Bot approvals never reach here (isDroppedSender), matching the merge policy, which ignores them.
   if (event === "pull_request_review" && action === "submitted" && payload.pull_request?.number) {
     if (String(payload.review?.state ?? "").toLowerCase() !== "approved") return [];
     const n = payload.pull_request.number;
-    return [{ agent: "reviewer", subject: `pr:${n}`, phase: "review", issue: "", pr: String(n) }];
+    const headSha = nonEmptyStr(payload.pull_request?.head?.sha);
+    return [{ agent: "reviewer", subject: `pr:${n}`, phase: "review", issue: "", pr: String(n), ...(headSha ? { headSha } : {}) }];
   }
   if (event === "check_suite" && action === "completed") {
     const prs: any[] = payload.check_suite?.pull_requests ?? [];
-    return prs.slice(0, 1).map((p) => ({ agent: "reviewer", subject: `pr:${p.number}`, phase: "review", issue: "", pr: String(p.number) }));
+    return prs.slice(0, 1).map((p) => {
+      const headSha = nonEmptyStr(p?.head?.sha) ?? nonEmptyStr(payload.check_suite?.head_sha);
+      return { agent: "reviewer", subject: `pr:${p.number}`, phase: "review", issue: "", pr: String(p.number), ...(headSha ? { headSha } : {}) };
+    });
   }
   if (event === "workflow_run" && action === "completed") {
     const w = payload.workflow_run;
@@ -135,11 +145,23 @@ export function debounceWindowMs(agent: string, event: string): number {
   return SECURITY_DEBOUNCE_MS;
 }
 
-/** Pure: true when a run for the subject is in flight or finished within the window (reviewer 5 min, security-triage 60 min). */
-export function isDebounced(rows: { status: string; finished_at: string | null }[], now: Date, windowMs = DEBOUNCE_MS): boolean {
+/**
+ * Pure: true when a run for the subject is in flight or finished within the window (reviewer 5 min, security-triage 60 min).
+ * When both the incoming event and a prior finished run carry a headSha and they differ, that prior run does not debounce the new commit.
+ */
+export function isDebounced(
+  rows: { status: string; finished_at: string | null; head_sha?: string | null; stop_reason?: string | null }[],
+  now: Date,
+  windowMs = DEBOUNCE_MS,
+  headSha?: string | null,
+): boolean {
   return rows.some((r) => {
     if (r.status === "dispatched" || r.status === "started") return true;
-    return !!r.finished_at && now.getTime() - Date.parse(r.finished_at) < windowMs;
+    if (r.stop_reason === "dispatch_failed") return false;
+    if (windowMs <= 0) return false;
+    if (!r.finished_at || now.getTime() - Date.parse(r.finished_at) >= windowMs) return false;
+    if (headSha && r.head_sha && r.head_sha !== headSha) return false;
+    return true;
   });
 }
 
@@ -213,6 +235,7 @@ export async function handleWebhook(req: Request, env: Env, ctx: ExecutionContex
   let failed = false;
   for (const it of intents) {
     const o: Record<string, unknown> = { agent: it.agent, subject: it.subject };
+    if (it.headSha) o.head_sha = it.headSha;
     if (payload.alert?.number !== undefined) o.alert = payload.alert.number;
     if (await isPaused(env)) o.skipped = "paused";
     else {
@@ -223,13 +246,25 @@ export async function handleWebhook(req: Request, env: Env, ctx: ExecutionContex
       else {
         let debounced = false;
         if (it.agent === "reviewer" || it.agent === "security-triage") {
-          const { results } = await env.DB.prepare("SELECT status, finished_at FROM runs WHERE agent = ? AND subject = ? ORDER BY dispatched_at DESC LIMIT 5")
-            .bind(it.agent, it.subject)
-            .all<{ status: string; finished_at: string | null }>();
-          debounced = isDebounced(results ?? [], now, debounceWindowMs(it.agent, event));
+          const prNum = Number(it.pr);
+          const { results } =
+            it.agent === "reviewer" && Number.isInteger(prNum) && prNum > 0
+              ? await env.DB.prepare(
+                  "SELECT status, finished_at, head_sha, stop_reason FROM runs WHERE agent = ? AND (subject = ? OR (pr_number = ? AND status IN ('dispatched','started'))) AND (stop_reason IS NULL OR stop_reason != 'dispatch_failed') ORDER BY dispatched_at DESC LIMIT 5",
+                )
+                  .bind(it.agent, it.subject, prNum)
+                  .all<{ status: string; finished_at: string | null; head_sha: string | null; stop_reason: string | null }>()
+              : await env.DB.prepare(
+                  "SELECT status, finished_at, head_sha, stop_reason FROM runs WHERE agent = ? AND subject = ? AND (stop_reason IS NULL OR stop_reason != 'dispatch_failed') ORDER BY dispatched_at DESC LIMIT 5",
+                )
+                  .bind(it.agent, it.subject)
+                  .all<{ status: string; finished_at: string | null; head_sha: string | null; stop_reason: string | null }>();
+          debounced = isDebounced(results ?? [], now, debounceWindowMs(it.agent, event), it.headSha);
         }
         if (debounced) o.skipped = "debounced";
         else {
+          const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+          const runId = `${makeRunId(it.agent, it.subject, now)}-${nonce}`;
           const r = await dispatchRun(
             env,
             {
@@ -237,7 +272,8 @@ export async function handleWebhook(req: Request, env: Env, ctx: ExecutionContex
               subject: it.subject,
               reservedCalls: spec.maxModelCalls,
               trigger: `webhook:${event}`,
-              inputs: { run_id: makeRunId(it.agent, it.subject, now), issue: it.issue, pr: it.pr, phase: it.phase, dry_run: "false" },
+              headSha: it.headSha ?? null,
+              inputs: { run_id: runId, issue: it.issue, pr: it.pr, phase: it.phase, dry_run: "false" },
             },
             ctx,
             now,

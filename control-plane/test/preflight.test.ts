@@ -11,9 +11,11 @@ import {
   failureBackoff,
   reviseCandidates,
   overloadedReviews,
+  pendingReviews,
   triageCandidates,
   type TickState,
   type IssueInfo,
+  type PRInfo,
   type RecentRun,
 } from "../src/preflight";
 import { AGENT_SPECS } from "../src/config";
@@ -390,6 +392,201 @@ describe("overloadedReviews", () => {
   it("ignores model_overloaded runs older than 26h", () => {
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(27 * 60)] }, NOW)).toEqual([]);
     expect(overloadedReviews({ openPRs: [pr(9)], recentRuns: [ov(30 * 60), ov(28 * 60), ov(90)] }, NOW)).toEqual([9]);
+  });
+});
+
+describe("pendingReviews", () => {
+  const isoAgo = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
+  const pr = (number: number, over: Partial<PRInfo> = {}): PRInfo => ({
+    number,
+    headRef: `feat/${number}-x`,
+    headSha: "sha2",
+    body: "",
+    author: "software-factory-agent-bot[bot]",
+    labels: [],
+    isDraft: false,
+    updatedAt: isoAgo(15),
+    ...over,
+  });
+  const rev = (minutesAgo: number, over: Partial<RecentRun> = {}): RecentRun => ({
+    agent: "reviewer",
+    subject: "pr:9",
+    dispatchedAt: isoAgo(minutesAgo),
+    finishedAt: isoAgo(Math.max(0, minutesAgo - 1)),
+    status: "success",
+    stopReason: "end_turn",
+    headSha: "sha1",
+    ...over,
+  });
+
+  it("Rule A: recovers PR when headSha changed after grace, at most once per headSha", () => {
+    // Dispatches after 10m grace
+    expect(pendingReviews({ openPRs: [pr(9, { headSha: "sha2" })], recentRuns: [rev(30, { headSha: "sha1" })] }, NOW)).toEqual([
+      { number: 9, headSha: "sha2" },
+    ]);
+    // Held during 10m grace on updatedAt
+    expect(
+      pendingReviews({ openPRs: [pr(9, { headSha: "sha2", updatedAt: isoAgo(5) })], recentRuns: [rev(30, { headSha: "sha1" })] }, NOW),
+    ).toEqual([]);
+    // Held during 10m grace on lastReview when updatedAt is missing
+    expect(
+      pendingReviews({ openPRs: [pr(9, { headSha: "sha2", updatedAt: null })], recentRuns: [rev(5, { headSha: "sha1" })] }, NOW),
+    ).toEqual([]);
+    // At-most-once once sha2 is recorded on pr:N
+    expect(
+      pendingReviews({ openPRs: [pr(9, { headSha: "sha2" })], recentRuns: [rev(30, { headSha: "sha1" }), rev(12, { headSha: "sha2" })] }, NOW),
+    ).toEqual([]);
+    // At-most-once once sha2 is recorded via dependabot sweep with prNumber
+    expect(
+      pendingReviews(
+        {
+          openPRs: [pr(9, { headRef: "dependabot/npm/x", author: "dependabot[bot]", headSha: "sha2" })],
+          recentRuns: [rev(30, { subject: "dependabot", prNumber: 9, headSha: "sha2" })],
+        },
+        NOW,
+      ),
+    ).toEqual([]);
+  });
+
+  it("Rule A: skips draft, in-flight, needs-human (unless merge:blocked), invalid updatedAt grace, and bounds dispatch_failed retries", () => {
+    expect(pendingReviews({ openPRs: [pr(9, { isDraft: true })], recentRuns: [rev(30)] }, NOW)).toEqual([]);
+    expect(pendingReviews({ openPRs: [pr(9, { headSha: null })], recentRuns: [rev(30)] }, NOW)).toEqual([]);
+    expect(pendingReviews({ openPRs: [pr(9, { headSha: "sha2" })], recentRuns: [rev(30, { headSha: null })] }, NOW)).toEqual([]);
+    expect(
+      pendingReviews({ openPRs: [pr(9)], recentRuns: [rev(30), rev(5, { status: "started", finishedAt: null, headSha: "sha2" })] }, NOW),
+    ).toEqual([]);
+    // Non-empty invalid updatedAt still enforces grace on lastReview
+    expect(
+      pendingReviews({ openPRs: [pr(9, { headSha: "sha2", updatedAt: "not-a-date" })], recentRuns: [rev(5, { headSha: "sha1" })] }, NOW),
+    ).toEqual([]);
+    // dispatch_failed does not mark sha2 reviewed, but backs off 60m -> 180m and caps at 3
+    expect(
+      pendingReviews(
+        { openPRs: [pr(9)], recentRuns: [rev(30, { headSha: "sha1" }), rev(15, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" })] },
+        NOW,
+      ),
+    ).toEqual([]);
+    expect(
+      pendingReviews(
+        { openPRs: [pr(9)], recentRuns: [rev(120, { headSha: "sha1" }), rev(62, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" })] },
+        NOW,
+      ),
+    ).toEqual([{ number: 9, headSha: "sha2" }]);
+    expect(
+      pendingReviews(
+        {
+          openPRs: [pr(9)],
+          recentRuns: [
+            rev(300, { headSha: "sha1" }),
+            rev(240, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" }),
+            rev(90, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" }),
+          ],
+        },
+        NOW,
+      ),
+    ).toEqual([]);
+    expect(
+      pendingReviews(
+        {
+          openPRs: [pr(9)],
+          recentRuns: [
+            rev(400, { headSha: "sha1" }),
+            rev(300, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" }),
+            rev(200, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" }),
+            rev(100, { status: "failed", stopReason: "dispatch_failed", headSha: "sha2" }),
+          ],
+        },
+        NOW,
+      ),
+    ).toEqual([]);
+    // Plain needs-human skipped
+    expect(pendingReviews({ openPRs: [pr(9, { labels: ["needs-human"] })], recentRuns: [rev(30)] }, NOW)).toEqual([]);
+    // merge:blocked + needs-human (#178) recovers once on new SHA, then stops
+    const depPr = pr(178, {
+      headRef: "dependabot/npm/workers-types",
+      author: "dependabot[bot]",
+      labels: ["autonomy:lit", "needs-human", "merge:blocked"],
+      headSha: "sha2",
+    });
+    expect(pendingReviews({ openPRs: [depPr], recentRuns: [rev(30, { subject: "pr:178", headSha: "sha1" })] }, NOW)).toEqual([
+      { number: 178, headSha: "sha2" },
+    ]);
+    expect(
+      pendingReviews(
+        { openPRs: [depPr], recentRuns: [rev(30, { subject: "pr:178", headSha: "sha1" }), rev(12, { subject: "pr:178", headSha: "sha2" })] },
+        NOW,
+      ),
+    ).toEqual([]);
+    // Ancient PR with no recent runs is ignored
+    expect(pendingReviews({ openPRs: [pr(9)], recentRuns: [] }, NOW)).toEqual([]);
+  });
+
+  it("Rule B: recovers revise:attempted factory PR (#180) with no subsequent review, even when prior review has null headSha", () => {
+    const pr180 = pr(180, { headRef: "feat/167-schema", labels: ["autonomy:lit", "revise:attempted"], headSha: "sha2" });
+    const oldReview = rev(40, { subject: "pr:180", headSha: null });
+    const reviseRun: RecentRun = {
+      agent: "builder",
+      subject: "revise:167",
+      dispatchedAt: isoAgo(25),
+      finishedAt: isoAgo(20),
+      status: "success",
+      stopReason: "end_turn",
+    };
+    expect(pendingReviews({ openPRs: [pr180], recentRuns: [oldReview, reviseRun] }, NOW)).toEqual([{ number: 180, headSha: "sha2" }]);
+    // Held if revise finished < 10m ago
+    expect(
+      pendingReviews({ openPRs: [pr180], recentRuns: [oldReview, { ...reviseRun, finishedAt: isoAgo(5) }] }, NOW),
+    ).toEqual([]);
+    // Stops once a review was dispatched after revise
+    expect(
+      pendingReviews({ openPRs: [pr180], recentRuns: [oldReview, reviseRun, rev(12, { subject: "pr:180", headSha: null })] }, NOW),
+    ).toEqual([]);
+    // Skips needs-human factory PRs for Rule B
+    expect(pendingReviews({ openPRs: [{ ...pr180, labels: ["revise:attempted", "needs-human"] }], recentRuns: [oldReview, reviseRun] }, NOW)).toEqual([]);
+  });
+
+  it("Rule C: recovers newly implemented factory PR with no subsequent review", () => {
+    const pr182 = pr(182, { headRef: "fix/170-bug", headSha: "sha-impl" });
+    const implRun: RecentRun = {
+      agent: "bug-fixer",
+      subject: "issue:170",
+      dispatchedAt: isoAgo(30),
+      finishedAt: isoAgo(20),
+      status: "success",
+      stopReason: "end_turn",
+    };
+    expect(pendingReviews({ openPRs: [pr182], recentRuns: [implRun] }, NOW)).toEqual([{ number: 182, headSha: "sha-impl" }]);
+    expect(pendingReviews({ openPRs: [pr182], recentRuns: [implRun, rev(12, { subject: "pr:182", headSha: "sha-impl" })] }, NOW)).toEqual([]);
+    // Human-authored PR is ignored by Rule C
+    expect(pendingReviews({ openPRs: [{ ...pr182, author: "alice" }], recentRuns: [implRun] }, NOW)).toEqual([]);
+    // needs-human, non-success, and triage runs are ignored by Rule C
+    expect(pendingReviews({ openPRs: [{ ...pr182, labels: ["needs-human"] }], recentRuns: [implRun] }, NOW)).toEqual([]);
+    expect(pendingReviews({ openPRs: [pr182], recentRuns: [{ ...implRun, status: "failed" }] }, NOW)).toEqual([]);
+    expect(pendingReviews({ openPRs: [pr182], recentRuns: [{ ...implRun, agent: "triage" }] }, NOW)).toEqual([]);
+    // Outside 26h window is ignored
+    expect(pendingReviews({ openPRs: [pr182], recentRuns: [{ ...implRun, dispatchedAt: isoAgo(27 * 60) }] }, NOW)).toEqual([]);
+  });
+
+  it("planTick prioritizes pendingReviews ahead of dependabot sweep, emits one reviewer decision, and carries headSha", () => {
+    const prs = [
+      pr(180, { headSha: "sha2" }),
+      pr(50, { headRef: "dependabot/npm/x", author: "dependabot[bot]", headSha: "dep-sha" }),
+    ];
+    const recent: RecentRun[] = [rev(30, { subject: "pr:180", headSha: "sha1" })];
+    const d = planTick(base({ openPRs: prs, recentRuns: recent }), NOW);
+    const revDecisions = d.filter((x) => "agent" in x && x.agent === "reviewer");
+    expect(revDecisions).toHaveLength(1);
+    expect(revDecisions[0]).toMatchObject({ kind: "dispatch", agent: "reviewer", subject: "pr:180", inputs: { pr: "180" }, headSha: "sha2" });
+
+    // Dependabot sweep carries headSha when no pending/overloaded reviews exist
+    const depOnly = planTick(base({ openPRs: [prs[1]], recentRuns: [] }), NOW);
+    expect(dispatched(depOnly)[0]).toMatchObject({ agent: "reviewer", subject: "dependabot", inputs: { pr: "50" }, headSha: "dep-sha" });
+
+    // overloadedReviews carries headSha
+    const ovPr = pr(9, { headSha: "ov-sha" });
+    const ovRun: RecentRun = { ...rev(90, { subject: "pr:9", status: "failed", stopReason: "model_overloaded", headSha: "ov-sha" }) };
+    const ovOnly = planTick(base({ openPRs: [ovPr], recentRuns: [ovRun] }), NOW);
+    expect(dispatched(ovOnly)[0]).toMatchObject({ agent: "reviewer", subject: "pr:9", inputs: { pr: "9" }, headSha: "ov-sha" });
   });
 });
 

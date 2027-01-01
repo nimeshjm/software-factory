@@ -124,6 +124,7 @@ export interface GhPR {
   body: string | null;
   author: string;
   headRef: string;
+  headSha?: string | null;
   labels: string[];
   isDraft: boolean;
   createdAt: string | null;
@@ -139,6 +140,7 @@ export async function listOpenPRs(env: Env, repo: string, maxPages = 3): Promise
     body: p.body ?? null,
     author: p.user?.login ?? "",
     headRef: p.head?.ref ?? "",
+    headSha: p.head?.sha ?? null,
     labels: (p.labels ?? []).map((l: any) => l.name),
     isDraft: !!p.draft,
     createdAt: p.created_at ?? null,
