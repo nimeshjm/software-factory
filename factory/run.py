@@ -16,7 +16,7 @@ from . import telemetry
 from .artifacts import build_diff_patch, build_transcript, capture_git_head, serialize_transcript
 from .config import (ROOT, WEB_TOOLS, ProfileError, apply_spike_model, issue_labels, load_config, load_profile,
                      resolve_run_spec)
-from .guards import ContextGuard, GuardLog, LatencyGuard, PromptStats, QuotaGuard, ToolCallLog, ToolGuard, build_context_kwargs
+from .guards import ContextGuard, GuardLog, LatencyGuard, PromptStats, QuotaGuard, TddGuard, ToolCallLog, ToolGuard, build_context_kwargs
 from .guards.budget_guard import BudgetGuard
 from .guards.edit_guard import EditGuard
 from .guards.output_guard import redact, scan_obj
@@ -29,7 +29,7 @@ from .tools.net_sandbox import merge_network_policy, reset_sandbox_state, set_gu
 from .tools.profile import set_profile
 from .tools.skills import set_skills
 from .tools.workspace import workspace_root
-from .prompts import build_task_message, load_system_prompt, split_context
+from .prompts import build_task_message, extract_planned_files, load_system_prompt, split_context
 from .schemas import GuardEvent, RunResult, ToolCall, proposal_model_for
 from .schemas.models import ModelSwitch
 from .schemas.target_profile import NetworkPolicy
@@ -439,8 +439,20 @@ def run(args: argparse.Namespace) -> int:
                              soft_fraction=float(spec.context.get("budget_soft_fraction", 0.85)))
         tool_guard = ToolGuard(log, profile)
         tool_log = ToolCallLog()
-        hooks = [tool_guard, ReadDedupeGuard(log), tool_log, quota, latency, budget, PromptStats(),
-                 ContextGuard(int(spec.context.get("tool_result_max_chars", 20000)), log)]
+        hooks: list[Any] = [tool_guard]
+        if args.agent == "builder" and args.phase == "implement":
+            planned_files = extract_planned_files(inputs, [out], _load_json_dict(inputs / "issue.json"))
+            tdd_guard = TddGuard(
+                args.agent,
+                args.phase,
+                profile,
+                log,
+                is_spike=("spike" in labels),
+                planned_files=planned_files,
+            )
+            hooks.append(tdd_guard)
+        hooks.extend([ReadDedupeGuard(log), tool_log, quota, latency, budget, PromptStats(),
+                      ContextGuard(int(spec.context.get("tool_result_max_chars", 20000)), log)])
         edit_guard: EditGuard | None = None
         if args.agent in ("builder", "bug-fixer"):
             edit_guard = EditGuard(

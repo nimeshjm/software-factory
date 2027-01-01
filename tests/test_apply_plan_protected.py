@@ -14,9 +14,13 @@ while [ $# -gt 0 ]; do
 done
 exit 0
 """
-# Only the plan-gate call prints; schema validation and the output guard just succeed.
+# Branch per subcommand so plan-gate and amigos do not collide; schema validation and output guard succeed.
 UV = """#!/usr/bin/env bash
-case "$*" in *factory.policy*) printf '%s' "$STUB_GATE" ;; *) ;; esac
+case "$*" in
+  *factory.policy*plan-gate*) printf '%s' "$STUB_GATE" ;;
+  *factory.policy*amigos*) printf '{"product":[],"development":[],"testing":[],"two_hats":[],"any":false}' ;;
+  *) ;;
+esac
 exit 0
 """
 
@@ -33,7 +37,7 @@ def apply(tmp_path, gate, files=("package.json",)):
         (bindir / name).chmod(0o755)
     (tmp_path / "calls.log").touch()
     env = {
-        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"],
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"], "TMPDIR": str(tmp_path),
         "STUB_LOG": str(tmp_path / "calls.log"), "STUB_COMMENT": str(tmp_path / "comment.md"),
         "STUB_GATE": json.dumps(gate), "GH_RETRY_BASE": "0", "GH_TOKEN": "x", "TARGET_REPO": "o/r",
         "OUT_DIR": str(out), "INPUTS_DIR": str(inputs), "WORK_DIR": str(tmp_path / "work"),

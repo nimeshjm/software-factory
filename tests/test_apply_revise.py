@@ -66,6 +66,7 @@ def make_env(tmp_path, commits_ahead):
     return {
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "HOME": os.environ["HOME"],
+        "TMPDIR": str(tmp_path),
         "STUB_LOG": str(tmp_path / "calls.log"),
         "STUB_COMMENT": str(tmp_path / "comment.md"),
         "GH_RETRY_BASE": "0",

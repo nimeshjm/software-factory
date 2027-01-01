@@ -109,8 +109,9 @@ def test_profile_rules_apply_in_run(tmp_path, ws, monkeypatch):
     prof = {"protected": {"commands": [r"\bwrangler\b"]}}
     i = _inputs(tmp_path, prof)
     (i / "run.json").write_text(json.dumps({"run_id": "r1", "issue_number": 5}))
-    run_mod.main(["--agent", "bug-fixer", "--phase", "research", "--inputs", str(i), "--out", str(out),
-                  "--fake-model"])
+    rc = run_mod.main(["--agent", "bug-fixer", "--phase", "research", "--inputs", str(i), "--out", str(out),
+                       "--fake-model"])
+    assert rc == 0
     res = json.loads((out / "result.json").read_text())
     assert any(e["rule"] == "profile_command" for e in res["guard_events"]), res
 

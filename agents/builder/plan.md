@@ -62,7 +62,7 @@ Every non-spike story MUST fit `size:S`: at most `limits.max_plan_files` files (
    ~100 changed lines, single vertical slice) — even if already labeled `size:S`. If it does not fit (and is
    not a spike), call `load_skill("issue-splitting")` and split via `split_issues` (respecting the depth-3
    cap, `{child:K}` ordering, `files: []`, `steps: []`).
-3. Otherwise (fits `size:S`), write at most 10 steps, each one imperative sentence naming the file and the change. Tests come with the step they cover. Order so the checks pass after every step.
+3. Otherwise (fits `size:S`), write at most 10 imperative steps (file + change). Use red-green TDD order: first add/update failing test(s) covering the criteria (file, input, expected failure), then implement the minimal code to turn them green, then verify with `run_checks`.
 4. List the exact files to be touched (`files`), including new and deleted ones. The merge policy requires the final
    diff to be a subset of this list, so include every file you will need (tests, docs, fixtures) and
    nothing speculative.

@@ -478,7 +478,7 @@ apply_review() {
     printf '%s\n' "$plan_comment" | sed -n 's/.*<!-- factory:plan-files \(.*\) -->.*/\1/p' | head -n1 | jq -c '.files' >"$OUT_DIR/plan_files.json" 2>/dev/null || true
     if [ -s "$OUT_DIR/plan_files.json" ]; then pf_args=(--plan-files "$OUT_DIR/plan_files.json"); fi
   fi
-  decision="$(uvpy -m factory.policy merge-policy --pr "$fresh" --factory "$INPUTS_DIR/factory.json" "${pf_args[@]}" --trigger "$trigger")"
+  decision="$(uvpy -m factory.policy merge-policy --pr "$fresh" --factory "$INPUTS_DIR/factory.json" ${pf_args[@]+"${pf_args[@]}"} --trigger "$trigger")"
   merge="$(jq -r '.merge' <<<"$decision")"
   log "merge-policy: $(jq -c '.' <<<"$decision")"
 

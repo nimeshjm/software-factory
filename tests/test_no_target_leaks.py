@@ -26,10 +26,7 @@ def test_factory_has_no_target_leaks():
 
 def test_agents_have_no_target_leaks():
     d = ROOT / "agents"
-    if not d.is_dir():
-        import pytest
-
-        pytest.skip("agents/ missing")
+    assert d.is_dir(), "agents/ missing"
     hits = _scan(d)
     assert not hits, "\n" + "\n".join(hits)
 

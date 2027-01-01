@@ -9,8 +9,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-DETERMINISTIC_CHECK_NAMES = ("no_net_test_deletion", "plan_file_drift")
-DeterministicCheckName = Literal["no_net_test_deletion", "plan_file_drift"]
+DETERMINISTIC_CHECK_NAMES = ("no_net_test_deletion", "plan_file_drift", "red_test_before_impl")
+DeterministicCheckName = Literal["no_net_test_deletion", "plan_file_drift", "red_test_before_impl"]
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.DOTALL)

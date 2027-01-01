@@ -46,10 +46,53 @@ def test_setup_sets_semconv_opt_in(monkeypatch):
 
     import strands.telemetry
     monkeypatch.setattr(strands.telemetry, "StrandsTelemetry", Fake)
-    assert telemetry.setup("r1", "builder", "plan")
     import os
-    assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] == "gen_ai_latest_experimental"
     monkeypatch.setattr(telemetry, "_telemetry", None)
+    assert telemetry.setup("r1", "builder", "plan")
+    assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] == "gen_ai_latest_experimental"
+
+
+def test_setup_merges_resource_attributes_and_noop_without_endpoint(monkeypatch):
+    import os
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
+    monkeypatch.setattr(telemetry, "_telemetry", None)
+    assert telemetry.setup("r0", "triage", "triage") is False
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://example.invalid")
+    monkeypatch.setenv("OTEL_RESOURCE_ATTRIBUTES", "custom.key=1")
+
+    class Fake:
+        def setup_otlp_exporter(self):
+            return self
+
+    import strands.telemetry
+    monkeypatch.setattr(strands.telemetry, "StrandsTelemetry", Fake)
+    assert telemetry.setup("r2", "builder", "implement", issue=42) is True
+    attrs = os.environ["OTEL_RESOURCE_ATTRIBUTES"]
+    assert "custom.key=1" in attrs
+    assert "factory.run_id=r2" in attrs
+    assert "factory.agent=builder" in attrs
+    assert "factory.phase=implement" in attrs
+    assert "work_tracker.issue_id=42" in attrs
+
+
+def test_flush_calls_provider_force_flush(monkeypatch):
+    flushed = []
+
+    class FakeProvider:
+        def force_flush(self):
+            flushed.append("flush")
+
+        def shutdown(self):
+            flushed.append("shutdown")
+
+    class FakeTel:
+        tracer_provider = FakeProvider()
+
+    monkeypatch.setattr(telemetry, "_telemetry", FakeTel())
+    telemetry.flush()
+    assert flushed == ["flush", "shutdown"]
+    assert telemetry._telemetry is None
 
 
 def test_run_spans_follow_honeycomb_agent_conventions(tmp_path, ws, monkeypatch, spans):
@@ -59,8 +102,9 @@ def test_run_spans_follow_honeycomb_agent_conventions(tmp_path, ws, monkeypatch,
     monkeypatch.setenv("FACTORY_FAKE_SCRIPT", str(sp))
     inputs = _inputs(tmp_path)
     run_id = json.loads((inputs / "run.json").read_text())["run_id"]
-    run_mod.main(["--agent", "triage", "--phase", "triage", "--inputs", str(inputs),
-                  "--out", str(tmp_path / "out"), "--fake-model"])
+    rc = run_mod.main(["--agent", "triage", "--phase", "triage", "--inputs", str(inputs),
+                       "--out", str(tmp_path / "out"), "--fake-model"])
+    assert rc == 0
     got = spans.get_finished_spans()
     ops = {s.attributes.get("gen_ai.operation.name") for s in got}
     assert {"invoke_agent", "chat", "execute_tool"} <= ops

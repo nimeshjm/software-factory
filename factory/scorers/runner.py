@@ -262,6 +262,7 @@ def grade_run(
                 diff_text=diff_full,
                 proposal=proposal_data,
                 planned_files=planned_files,
+                result=result_data,
             )
             for chk in spec.deterministic_checks
         ]

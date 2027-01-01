@@ -59,6 +59,7 @@ def make_env(tmp_path, tool_calls):
     (tmp_path / "calls.log").touch()
     return {
         **os.environ,
+        "TMPDIR": str(tmp_path),
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"),
         "STUB_PR_BODY": str(tmp_path / "pr_body.md"),

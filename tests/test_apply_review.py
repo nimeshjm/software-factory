@@ -43,7 +43,7 @@ eval "$(sed -n '/^post_review() {{/,/^}}/p' scripts/apply-proposal.sh)"
 amigos_footer() {{ :; }}
 post_review "{prop}" abc123
 """
-    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"],
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"], "TMPDIR": str(tmp_path),
            "STUB_DIR": str(stubdir), "STUB_FAILS": str(fails), "TARGET_REPO": "o/r",
            "INPUTS_DIR": str(inputs), "CONFIG": str(ROOT / "factory.config.json")}
     p = subprocess.run(["bash", "-c", snippet], cwd=ROOT, env=env, capture_output=True, text=True)
@@ -102,9 +102,8 @@ def run_apply_review(tmp_path, labels, author="app/software-factory-agent-bot", 
     decision = decision or {"merge": False, "reasons": []}
     (tmp_path / "decision.json").write_text(json.dumps(decision))
     (tmp_path / "comments.json").write_text(json.dumps(comments or []))
-    # No `-u`: apply_review expands an empty array, which bash 3.2 (macOS) reports as unbound.
     snippet = f"""
-set -eo pipefail
+set -euo pipefail
 source scripts/lib.sh
 TMP="{tmp_path}/tmp"; mkdir -p "$TMP"; PR=7; OUT_DIR="{tmp_path}"
 eval "$(sed -n '/^apply_review() {{/,/^}}/p;/^upsert_comment_if_changed() {{/,/^}}/p' scripts/apply-proposal.sh)"
@@ -116,7 +115,7 @@ fetch_pr_json() {{ cat "{fresh}"; }}
 uvpy() {{ case "$3" in classify-autonomy) echo lit ;; *) cat "{tmp_path}/decision.json" ;; esac; }}
 apply_review
 """
-    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"],
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ["HOME"], "TMPDIR": str(tmp_path),
            "STUB_LOG": str(tmp_path / "calls.log"), "STUB_COMMENTS": str(tmp_path / "comments.json"), "TARGET_REPO": "o/r", "GH_RETRY_BASE": "0",
            "INPUTS_DIR": str(tmp_path), "CONFIG": str(ROOT / "factory.config.json")}
     p = subprocess.run(["bash", "-c", snippet], cwd=ROOT, env=env, capture_output=True, text=True)
@@ -188,6 +187,7 @@ def test_not_approved_clears_merge_blocked(tmp_path):
 
 def test_missing_approved_is_false(tmp_path):
     p, calls = run_apply_review(tmp_path, [], author="alice")
+    assert p.returncode == 0, p.stderr
     assert not any("merge:blocked" in c for c in calls)
 
 

@@ -58,7 +58,7 @@ def test_starter_scorers_validate():
     specs = load_scorers(SCORERS_DIR)
     assert {s.slug for s in specs} == {"test-quality", "plan-adherence", "run-efficiency"}
     by_slug = {s.slug: s for s in specs}
-    assert by_slug["test-quality"].deterministic_checks == ["no_net_test_deletion"]
+    assert by_slug["test-quality"].deterministic_checks == ["no_net_test_deletion", "red_test_before_impl"]
     assert by_slug["plan-adherence"].deterministic_checks == ["plan_file_drift"]
     assert by_slug["run-efficiency"].sampling_rate == 0.5
     assert all(s.model == "cheap" for s in specs)
@@ -338,6 +338,45 @@ def test_emit_score_event_without_otel():
         deterministic_flags=[],
     )
     assert ok is True
+
+
+def test_emit_score_event_records_factory_score_span_and_event(monkeypatch):
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(otel_trace, "get_tracer", provider.get_tracer)
+
+    ok = telemetry.emit_score_event(
+        run_id="run-score-1",
+        agent="builder",
+        phase="implement",
+        slug="test-quality",
+        label="weak",
+        score=0.3,
+        passed=False,
+        deterministic_flags=["red_test_before_impl"],
+    )
+    assert ok is True
+    finished = exporter.get_finished_spans()
+    assert len(finished) == 1
+    span = finished[0]
+    assert span.name == "factory.scorer"
+    assert len(span.events) == 1
+    ev = span.events[0]
+    assert ev.name == "factory.score"
+    assert ev.attributes["factory.run_id"] == "run-score-1"
+    assert ev.attributes["factory.agent"] == "builder"
+    assert ev.attributes["factory.phase"] == "implement"
+    assert ev.attributes["factory.scorer.slug"] == "test-quality"
+    assert ev.attributes["factory.scorer.label"] == "weak"
+    assert ev.attributes["factory.scorer.score"] == 0.3
+    assert ev.attributes["factory.scorer.passed"] is False
+    assert ev.attributes["factory.scorer.deterministic_flags"] == "red_test_before_impl"
 
 
 def test_scorers_cli_subprocess():

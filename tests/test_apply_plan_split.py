@@ -73,6 +73,7 @@ def test_apply_plan_split_creates_size_s_children_and_marks_parent_epic(tmp_path
 
     env = {
         **os.environ,
+        "TMPDIR": str(tmp_path),
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"),
         "STUB_NEXT": str(tmp_path / "next_id"),
@@ -135,7 +136,7 @@ def test_apply_plan_split_needs_human_creates_no_children_and_keeps_off_epic(tmp
         ],
     }))
     env = {
-        **os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        **os.environ, "TMPDIR": str(tmp_path), "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"), "STUB_NEXT": str(tmp_path / "next_id"),
         "STUB_DIR": str(stub_dir), "STUB_COMMENT": str(tmp_path / "plan_comment.md"),
         "GH_RETRY_BASE": "0", "GH_TOKEN": "x", "TARGET_REPO": "o/r",
@@ -170,7 +171,7 @@ def test_apply_plan_split_untrusted_parent_and_unresolved_child_ref(tmp_path):
         ],
     }))
     env = {
-        **os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        **os.environ, "TMPDIR": str(tmp_path), "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"), "STUB_NEXT": str(tmp_path / "next_id"),
         "STUB_DIR": str(stub_dir), "STUB_COMMENT": str(tmp_path / "plan_comment.md"),
         "GH_RETRY_BASE": "0", "GH_TOKEN": "x", "TARGET_REPO": "o/r",
@@ -211,7 +212,7 @@ def test_apply_plan_split_refuses_epic_when_duplicate_child_id_created(tmp_path)
         ],
     }))
     env = {
-        **os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        **os.environ, "TMPDIR": str(tmp_path), "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"), "STUB_NEXT": str(tmp_path / "next_id"),
         "STUB_DIR": str(stub_dir), "STUB_COMMENT": str(tmp_path / "plan_comment.md"),
         "GH_RETRY_BASE": "0", "GH_TOKEN": "x", "TARGET_REPO": "o/r",

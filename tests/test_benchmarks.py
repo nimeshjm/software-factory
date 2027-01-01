@@ -242,6 +242,69 @@ def test_cumulative_budget_cap_stops_remaining_runs(tmp_path):
     assert report.results[1].status == "budget_exceeded"
 
 
+def test_budget_cap_accumulates_real_run_single_result_cost(tmp_path):
+    import os
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_env = {
+        "PATH": os.environ["PATH"],
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@e",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@e",
+    }
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, env=git_env, capture_output=True)
+    (repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, env=git_env, capture_output=True)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, text=True, capture_output=True, env=git_env).stdout.strip()
+    suite_dir = _write_minimal_suite(tmp_path / "suite", budget_cap_usd=0.05, starting_ref=sha)
+
+    invocations = 0
+
+    def fake_subprocess_run(cmd, *args, **kwargs):
+        nonlocal invocations
+        if isinstance(cmd, list) and "factory.run" in cmd:
+            invocations += 1
+            out_dir = Path(cmd[cmd.index("--out") + 1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "result.json").write_text(
+                json.dumps({
+                    "run_id": f"bench-{invocations}",
+                    "agent": "builder",
+                    "phase": "implement",
+                    "success": True,
+                    "stop_reason": "end_turn",
+                    "model_calls": 1,
+                    "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
+                    "paid_cost_usd": 0.06,
+                }),
+                encoding="utf-8",
+            )
+            (out_dir / "proposal.json").write_text(
+                json.dumps({
+                    "branch": "feat/1-t",
+                    "title": "t",
+                    "body": "Closes #1",
+                    "files": [],
+                    "checks_passed": True,
+                    "notes": "",
+                    "findings_md": None,
+                }),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real_run(cmd, *args, **kwargs)
+
+    real_run = subprocess.run
+    with patch("factory.benchmarks.runner.subprocess.run", side_effect=fake_subprocess_run):
+        report = run_suite(suite_dir, repo_override=repo)
+    assert invocations == 1
+    assert report.budget_exceeded is True
+    assert report.results[0].paid_cost_usd == pytest.approx(0.06)
+    assert report.results[1].status == "budget_exceeded"
+
+
 def test_baseline_regression_detection():
     base = BenchmarkReport(
         suite="s",

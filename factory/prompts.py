@@ -195,7 +195,7 @@ def _is_bot_author(comment: dict[str, Any]) -> bool:
     return login.endswith("[bot]") or login.startswith("app/")
 
 
-def _extract_planned_files(d: Path, extra_dirs: list[Path] | None, issue: dict[str, Any] | None) -> list[str]:
+def extract_planned_files(d: Path, extra_dirs: list[Path] | None, issue: dict[str, Any] | None) -> list[str]:
     """Extract planned file paths from local plan artifacts or the latest bot plan comment."""
     for base in [d, *(extra_dirs or [])]:
         for cand in (base / "phases" / "plan" / "proposal.json", base / "plan_files.json"):
@@ -419,7 +419,7 @@ def build_task_message(inputs_dir: str | Path, agent: str, phase: str, extra_dir
         ws_path = None
 
     if agent in ("builder", "bug-fixer") and phase == "implement" and ws_path is not None:
-        planned = _extract_planned_files(d, extra_dirs, issue)
+        planned = extract_planned_files(d, extra_dirs, issue)
         if planned:
             eff_profile = profile if profile is not None else (factory if isinstance(factory, dict) else None)
             blocks = _inline_planned_files(planned, ws_path, eff_profile)

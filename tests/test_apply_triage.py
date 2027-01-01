@@ -64,6 +64,7 @@ def _run_triage(
 
     env = {
         **os.environ,
+        "TMPDIR": str(tmp_path),
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "STUB_LOG": str(tmp_path / "calls.log"),
         "STUB_NEXT": str(tmp_path / "next_id"),

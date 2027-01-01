@@ -7,15 +7,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..policy.test_paths import is_test_file, norm_path as _norm_path, requires_red_test
 from .schema import DeterministicCheckResult
-
-TEST_PATH_RE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__)/"
-    r"|\.(?:test|spec)\.[^/]+$"
-    r"|(?:^|/)test_[^/]+\.py$"
-    r"|_test\.(?:py|go|rs)$",
-    re.IGNORECASE,
-)
 
 # Active test declaration patterns matched against added/removed lines inside test files.
 # `.skip` and `.todo` are intentionally excluded so converting an active test to skipped counts as a deletion.
@@ -31,18 +24,6 @@ TEST_DECL_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 PLAN_FILES_MARKER_RE = re.compile(r"<!--\s*factory:plan-files\s+(\{.*?\})\s*-->", re.DOTALL)
-
-
-def _norm_path(path: str) -> str:
-    s = path.strip()
-    while s.startswith("./"):
-        s = s[2:]
-    return s.lstrip("/")
-
-
-def is_test_file(path: str) -> bool:
-    norm = _norm_path(path)
-    return bool(TEST_PATH_RE.search(norm))
 
 
 def _is_test_declaration(line: str) -> bool:
@@ -258,12 +239,125 @@ def check_plan_file_drift(touched_files: list[str], planned_files: list[str]) ->
     )
 
 
+def check_red_test_before_impl(
+    result: dict[str, Any] | None,
+    diff_text: str = "",
+    *,
+    proposal: dict[str, Any] | None = None,
+    planned_files: list[str] | None = None,
+) -> DeterministicCheckResult:
+    """Verify builder/implement wrote a test and observed a failing test run before editing production code."""
+    del diff_text  # reserved for signature parity with other checks
+    if not isinstance(result, dict):
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=True,
+            detail="no result.json supplied",
+            metrics={},
+        )
+    if result.get("agent") != "builder" or result.get("phase") != "implement":
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=True,
+            detail="not applicable outside builder/implement",
+            metrics={"agent": result.get("agent"), "phase": result.get("phase")},
+        )
+    if isinstance(proposal, dict) and isinstance(proposal.get("findings_md"), str) and proposal["findings_md"].strip():
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=True,
+            detail="spike proposal (findings_md present)",
+            metrics={},
+        )
+    norm_planned = [_norm_path(p) for p in (planned_files or []) if isinstance(p, str) and p.strip()]
+    if norm_planned and not any(is_test_file(p) for p in norm_planned):
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=True,
+            detail="no test files in plan",
+            metrics={"planned": norm_planned},
+        )
+    tool_calls = [c for c in (result.get("tool_calls") or []) if isinstance(c, dict)]
+    first_prod_idx: int | None = None
+    first_prod_path = ""
+    first_test_idx: int | None = None
+    first_test_path = ""
+    for idx, call in enumerate(tool_calls):
+        if call.get("name") != "edit_file" or call.get("status") != "ok":
+            continue
+        target = str(call.get("target") or "")
+        if not target:
+            continue
+        norm = _norm_path(target)
+        if first_test_idx is None and is_test_file(norm):
+            first_test_idx = idx
+            first_test_path = norm
+        elif first_prod_idx is None and requires_red_test(norm):
+            first_prod_idx = idx
+            first_prod_path = norm
+    if first_prod_idx is None:
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=True,
+            detail="no production code edits",
+            metrics={"first_test_idx": first_test_idx, "first_prod_idx": None},
+        )
+    if first_test_idx is None or first_test_idx > first_prod_idx:
+        detail = (
+            f"production file '{first_prod_path}' was edited before any test file"
+            if first_test_idx is None
+            else f"production file '{first_prod_path}' (call {first_prod_idx}) was edited before test file '{first_test_path}' (call {first_test_idx})"
+        )
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=False,
+            detail=detail,
+            metrics={"first_test_idx": first_test_idx, "first_prod_idx": first_prod_idx},
+        )
+    guard_events = [e for e in (result.get("guard_events") or []) if isinstance(e, dict)]
+    saw_guard_red = any(
+        e.get("guard") == "tdd_guard" and e.get("rule") == "red_observed"
+        for e in guard_events
+    )
+    saw_failing_run_checks = any(
+        c.get("name") == "run_checks" and c.get("target") == "fail"
+        for c in tool_calls[first_test_idx + 1 : first_prod_idx]
+    )
+    if not (saw_guard_red or saw_failing_run_checks):
+        return DeterministicCheckResult(
+            check="red_test_before_impl",
+            passed=False,
+            detail=(
+                f"test file '{first_test_path}' was edited before '{first_prod_path}', "
+                "but no failing test run was observed between them"
+            ),
+            metrics={
+                "first_test_idx": first_test_idx,
+                "first_prod_idx": first_prod_idx,
+                "saw_guard_red": saw_guard_red,
+                "saw_failing_run_checks": saw_failing_run_checks,
+            },
+        )
+    return DeterministicCheckResult(
+        check="red_test_before_impl",
+        passed=True,
+        detail=f"test '{first_test_path}' edited and red run observed before '{first_prod_path}'",
+        metrics={
+            "first_test_idx": first_test_idx,
+            "first_prod_idx": first_prod_idx,
+            "saw_guard_red": saw_guard_red,
+            "saw_failing_run_checks": saw_failing_run_checks,
+        },
+    )
+
+
 def run_deterministic_check(
     name: str,
     *,
     diff_text: str,
     proposal: dict[str, Any] | None = None,
     planned_files: list[str] | None = None,
+    result: dict[str, Any] | None = None,
 ) -> DeterministicCheckResult:
     """Dispatch a named deterministic check."""
     if name == "no_net_test_deletion":
@@ -273,4 +367,6 @@ def run_deterministic_check(
         if not touched and isinstance(proposal, dict) and isinstance(proposal.get("files"), list):
             touched = [_norm_path(str(f)) for f in proposal["files"] if isinstance(f, str) and f.strip()]
         return check_plan_file_drift(touched, planned_files or [])
+    if name == "red_test_before_impl":
+        return check_red_test_before_impl(result, diff_text, proposal=proposal, planned_files=planned_files)
     raise ValueError(f"unknown deterministic check: {name}")

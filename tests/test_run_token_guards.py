@@ -275,15 +275,16 @@ def test_edit_guard_exempts_spike_labelled_builder(tmp_path: Path, ws: Path, mon
 def test_edit_guard_edit_error_stall_end_to_end(
     tmp_path: Path, ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (ws / "src.py").write_text("x = 1\n", encoding="utf-8")
-    (ws / "bad.py").write_text("y = 2\n", encoding="utf-8")
+    (ws / "tests" / "test_src.py").parent.mkdir(parents=True, exist_ok=True)
+    (ws / "tests" / "test_src.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "tests" / "test_bad.py").write_text("y = 2\n", encoding="utf-8")
     # Succeed on one edit first (self.edited=True), then hit 6 edit_file errors interleaved with read_file.
     script: list[dict[str, Any]] = [
-        {"tool": "edit_file", "input": {"path": "src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
+        {"tool": "edit_file", "input": {"path": "tests/test_src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
     ]
     for _ in range(6):
-        script.append({"tool": "read_file", "input": {"path": "bad.py", "start_line": 1, "max_lines": 10}})
-        script.append({"tool": "edit_file", "input": {"path": "bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z = 3"}})
+        script.append({"tool": "read_file", "input": {"path": "tests/test_bad.py", "start_line": 1, "max_lines": 10}})
+        script.append({"tool": "edit_file", "input": {"path": "tests/test_bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z = 3"}})
     sp = tmp_path / "script.json"
     sp.write_text(json.dumps(script), encoding="utf-8")
     monkeypatch.setenv("FACTORY_FAKE_SCRIPT", str(sp))
@@ -304,7 +305,7 @@ def test_edit_guard_edit_error_stall_end_to_end(
     assert rc == 1 and res["success"] is False
     assert res["stop_reason"] == "edit_error_stall"
     assert "edit_guard hard stop" in res["error"]
-    assert "bad.py" in res["error"]
+    assert "tests/test_bad.py" in res["error"]
     rules = [(e["guard"], e["rule"]) for e in res["guard_events"]]
     assert ("edit_guard", "edit_error_nudge") in rules
     assert ("edit_guard", "edit_error_hard_stop") in rules
@@ -316,15 +317,16 @@ def test_finalize_blocked_edit_file_does_not_trigger_edit_error_stall(
 ) -> None:
     import dataclasses
 
-    (ws / "src.py").write_text("x = 1\n", encoding="utf-8")
-    (ws / "bad.py").write_text("y = 2\n", encoding="utf-8")
-    # Succeed on src.py first (avoiding no_edits_stall), then 5 real edit_file errors on bad.py -> hits
+    (ws / "tests" / "test_src.py").parent.mkdir(parents=True, exist_ok=True)
+    (ws / "tests" / "test_src.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "tests" / "test_bad.py").write_text("y = 2\n", encoding="utf-8")
+    # Succeed on tests/test_src.py first (avoiding no_edits_stall), then 5 real edit_file errors on tests/test_bad.py -> hits
     # limit_turns (6) -> finalize tries edit_file (blocked by finalize_only) -> must NOT escalate to
     # edit_error_stall; should emit proposal and finish cleanly.
     script = [
-        {"tool": "edit_file", "input": {"path": "src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
+        {"tool": "edit_file", "input": {"path": "tests/test_src.py", "command": "str_replace", "old_str": "x = 1", "new_str": "x = 2"}},
         *[
-            {"tool": "edit_file", "input": {"path": "bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z"}}
+            {"tool": "edit_file", "input": {"path": "tests/test_bad.py", "command": "str_replace", "old_str": "NOPE", "new_str": "z"}}
             for _ in range(6)
         ],
     ]
