@@ -140,12 +140,13 @@ jobs:
         run: scripts/preflight-labels.sh
 
   # Deploys the control-plane Worker on a push to main that changes control-plane/**, this workflow,
-  # or scripts/canary-rollout.sh, once its tests and lint pass. Other pushes skip the deploy.
+  # scripts/canary-rollout.sh, scripts/honeycomb-query.sh, factory/tools/honeycomb.py, or smoke/**,
+  # once its tests and lint pass. Other pushes skip the deploy.
   # Needs repo secrets CLOUDFLARE_API_TOKEN (Workers Scripts: Edit, D1: Edit), CLOUDFLARE_ACCOUNT_ID,
   # and HONEYCOMB_QUERY_KEY (read-only SLO gate) plus repo var FACTORY_URL.
   deploy-control-plane:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [control-plane, lint]
+    needs: [python, control-plane, lint]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -167,8 +168,8 @@ jobs:
           elif [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] \
               || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "No usable previous commit; deploying"
-          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- control-plane .github/workflows/ci.yml scripts/canary-rollout.sh; then
-            echo "No change under control-plane/, ci.yml, or canary-rollout.sh since $BEFORE; skipping control-plane deploy"
+          elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- control-plane .github/workflows/ci.yml scripts/canary-rollout.sh scripts/honeycomb-query.sh factory/tools/honeycomb.py smoke; then
+            echo "No change under control-plane/, ci.yml, canary-rollout.sh, honeycomb-query.sh, honeycomb.py, or smoke/ since $BEFORE; skipping control-plane deploy"
             ready=false
           fi
           echo "ready=$ready" >>"$GITHUB_OUTPUT"

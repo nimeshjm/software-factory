@@ -278,27 +278,31 @@ def test_collect_inputs_filters_summary_and_zero_rows_and_extracts_timestamps(mo
 
     seen: list[dict[str, Any]] = []
 
+    ts_field = honeycomb._EVENT_TS_FIELD
+    min_col = f"MIN({ts_field})"
+    max_col = f"MAX({ts_field})"
+
     def fake_run_query(*args: Any, **kwargs: Any) -> Any:
         spec = args[0] if args else kwargs["query_spec"]
         seen.append(spec)
         if spec["breakdowns"] == ["exception.slug"]:
             # Primary yields only OTHER/TOTAL and zero-count rows -> triggers fallback.
             return _mcp_response([
-                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "OTHER"},
-                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "TOTAL"},
-                {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "exception.slug": "stale"},
+                {"COUNT": 0, min_col: 0, max_col: 0, "exception.slug": "OTHER"},
+                {"COUNT": 0, min_col: 0, max_col: 0, "exception.slug": "TOTAL"},
+                {"COUNT": 0, min_col: 0, max_col: 0, "exception.slug": "stale"},
             ])
         return _mcp_response([
             {
                 "COUNT": 2,
-                "MIN(event_ts)": 1796958058.53,
-                "MAX(event_ts)": 1797174058.56,
+                min_col: 1796958058.53,
+                max_col: 1797174058.56,
                 "error.type": "Error",
                 "name": "scheduled",
             },
-            {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "error.type": "OTHER", "name": "OTHER"},
-            {"COUNT": 2, "MIN(event_ts)": 1796958058.53, "MAX(event_ts)": 1797174058.56, "error.type": "TOTAL", "name": "TOTAL"},
-            {"COUNT": 0, "MIN(event_ts)": 0, "MAX(event_ts)": 0, "error.type": "ZeroErr", "name": "zero"},
+            {"COUNT": 0, min_col: 0, max_col: 0, "error.type": "OTHER", "name": "OTHER"},
+            {"COUNT": 2, min_col: 1796958058.53, max_col: 1797174058.56, "error.type": "TOTAL", "name": "TOTAL"},
+            {"COUNT": 0, min_col: 0, max_col: 0, "error.type": "ZeroErr", "name": "zero"},
         ])
 
     monkeypatch.setattr(honeycomb, "run_query", fake_run_query)
@@ -311,11 +315,11 @@ def test_collect_inputs_filters_summary_and_zero_rows_and_extracts_timestamps(mo
         now=now,
     )
     assert len(seen) == 2
-    assert seen[0]["calculated_fields"] == [{"name": "event_ts", "expression": "EVENT_TIMESTAMP()"}]
+    assert seen[0]["calculated_fields"] == [{"name": ts_field, "expression": "EVENT_TIMESTAMP()"}]
     assert seen[0]["calculations"] == [
         {"op": "COUNT"},
-        {"op": "MIN", "column": "event_ts"},
-        {"op": "MAX", "column": "event_ts"},
+        {"op": "MIN", "column": ts_field},
+        {"op": "MAX", "column": ts_field},
     ]
     assert len(res["errors"]) == 1
     err = res["errors"][0]
@@ -324,6 +328,14 @@ def test_collect_inputs_filters_summary_and_zero_rows_and_extracts_timestamps(mo
     assert err["first_seen"] == "2026-12-11T03:00:58Z"
     assert err["last_seen"] == "2026-12-13T15:00:58Z"
     assert err["sample"] == {"error.type": "Error", "name": "scheduled"}
+
+
+def test_event_ts_calculated_field_does_not_collide_with_derived_columns():
+    derived_path = ROOT / "docs" / "honeycomb" / "derived_columns.json"
+    cols = json.loads(derived_path.read_text())
+    aliases = {c["alias"] for c in cols}
+    assert honeycomb._EVENT_TS_FIELD != "event_ts"
+    assert honeycomb._EVENT_TS_FIELD not in aliases
 
 
 def test_collect_inputs_liveness_passed_flag(monkeypatch):

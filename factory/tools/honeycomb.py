@@ -25,6 +25,7 @@ MAX_CHARS = 8_000
 MCP_PROTOCOL_VERSION = "2025-03-26"
 TIMEOUT = 30.0
 MAX_429_WAIT_S = 10.0
+_EVENT_TS_FIELD = "factory_event_ts"
 
 
 def _client() -> httpx.Client:
@@ -412,7 +413,7 @@ def _is_summary_row(row: dict[str, Any], breakdown_cols: list[str] | None = None
 
 
 def _row_ts_iso(row: dict[str, Any], op: str, fallback: str) -> str:
-    target = f"{op}(event_ts)".lower()
+    target = f"{op}({_EVENT_TS_FIELD})".lower()
     for k, v in row.items():
         if k.lower() == target and v is not None and not isinstance(v, bool):
             try:
@@ -737,18 +738,23 @@ def collect_inputs(
 
     window_first_seen = (now - timedelta(seconds=err_window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
     window_last_seen = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    calc_cols = ("count", "count()", "min(event_ts)", "max(event_ts)")
+    calc_cols = (
+        "count",
+        "count()",
+        f"min({_EVENT_TS_FIELD})".lower(),
+        f"max({_EVENT_TS_FIELD})".lower(),
+    )
 
     errors: list[dict[str, Any]] = []
     for cols in (hc.errors.group_by, hc.errors.fallback_group_by):
         if not cols:
             continue
         err_spec = {
-            "calculated_fields": [{"name": "event_ts", "expression": "EVENT_TIMESTAMP()"}],
+            "calculated_fields": [{"name": _EVENT_TS_FIELD, "expression": "EVENT_TIMESTAMP()"}],
             "calculations": [
                 {"op": "COUNT"},
-                {"op": "MIN", "column": "event_ts"},
-                {"op": "MAX", "column": "event_ts"},
+                {"op": "MIN", "column": _EVENT_TS_FIELD},
+                {"op": "MAX", "column": _EVENT_TS_FIELD},
             ],
             "filters": list(hc.errors.filters),
             "filter_combination": "AND",
